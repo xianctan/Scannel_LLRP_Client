@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Llrp.Protocol/Llrp.Protocol.csproj" />
+  </ItemGroup>
+</Project>
+

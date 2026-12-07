@@ -1,0 +1,439 @@
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+using Llrp.Protocol;
+using Llrp.Transport;
+using Rfid.Core;
+
+namespace Rfid.Readers.Llrp;
+
+public sealed class LlrpReaderSession : IAsyncDisposable
+{
+    private readonly ILlrpConnection _connection;
+    private readonly ConcurrentDictionary<uint, PendingRequest> _pending = new();
+    private readonly Channel<LlrpMessage> _notifications = Channel.CreateBounded<LlrpMessage>(
+        new BoundedChannelOptions(1_024)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = false,
+            SingleWriter = true
+        });
+    private readonly Channel<TagObservation> _tagObservations = Channel.CreateBounded<TagObservation>(
+        new BoundedChannelOptions(8_192)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = false,
+            SingleWriter = true
+        });
+    private readonly SemaphoreSlim _inventoryGate = new(1, 1);
+    private readonly HashSet<uint> _activeRoSpecs = [];
+    private readonly CancellationTokenSource _lifetime = new();
+    private Task? _receiveLoop;
+    private int _nextMessageId;
+
+    public LlrpReaderSession(ILlrpConnection connection)
+    {
+        _connection = connection;
+    }
+
+    public ReaderConnectionState State { get; private set; } = ReaderConnectionState.Disconnected;
+    public ReaderEndpoint? Endpoint { get; private set; }
+    public LlrpVersion ProtocolVersion { get; private set; } = LlrpVersion.Version1_0_1;
+    public ReaderCapabilities? Capabilities { get; private set; }
+    public ChannelReader<LlrpMessage> Notifications => _notifications.Reader;
+    public ChannelReader<TagObservation> TagObservations => _tagObservations.Reader;
+    public IReadOnlyCollection<uint> ActiveRoSpecIds
+    {
+        get
+        {
+            lock (_activeRoSpecs)
+            {
+                return _activeRoSpecs.ToArray();
+            }
+        }
+    }
+
+    public async Task ConnectAsync(ReaderEndpoint endpoint, CancellationToken cancellationToken = default)
+    {
+        if (State is not ReaderConnectionState.Disconnected)
+        {
+            throw new InvalidOperationException($"Cannot connect while the reader is {State}.");
+        }
+
+        State = ReaderConnectionState.Connecting;
+        Endpoint = endpoint;
+        try
+        {
+            await _connection.ConnectAsync(endpoint.Host, endpoint.Port, cancellationToken).ConfigureAwait(false);
+            State = ReaderConnectionState.Connected;
+            _receiveLoop = ReceiveLoopAsync(_lifetime.Token);
+        }
+        catch
+        {
+            State = ReaderConnectionState.Faulted;
+            throw;
+        }
+    }
+
+    public async Task InitializeAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        ProtocolVersion = await NegotiateProtocolVersionAsync(timeout, cancellationToken).ConfigureAwait(false);
+        var response = await RequestAsync(
+            LlrpMessageType.GetReaderCapabilities,
+            LlrpMessageType.GetReaderCapabilitiesResponse,
+            LlrpMessageBodies.EncodeGetReaderCapabilities(LlrpRequestedCapabilities.All),
+            timeout,
+            ProtocolVersion,
+            cancellationToken).ConfigureAwait(false);
+        Capabilities = LlrpReaderCapabilitiesDecoder.Decode(response);
+    }
+
+    public async Task<LlrpVersion> NegotiateProtocolVersionAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        var discoveryResponse = await RequestAsync(
+            LlrpMessageType.GetSupportedVersion,
+            LlrpMessageType.GetSupportedVersionResponse,
+            ReadOnlyMemory<byte>.Empty,
+            timeout,
+            LlrpVersion.Version1_1,
+            cancellationToken).ConfigureAwait(false);
+
+        if (discoveryResponse.Type is LlrpMessageType.ErrorMessage)
+        {
+            var error = LlrpMessageBodies.DecodeRequiredStatus(discoveryResponse.Payload.Span);
+            if (error.Code is LlrpStatusCode.UnsupportedVersion)
+            {
+                return LlrpVersion.Version1_0_1;
+            }
+
+            throw new LlrpProtocolException($"Protocol-version discovery failed: {error.Code} {error.Description}".TrimEnd());
+        }
+
+        var versionResponse = LlrpMessageBodies.DecodeGetSupportedVersionResponse(discoveryResponse);
+        EnsureSuccess(versionResponse.Status, "Protocol-version discovery");
+
+        // Version 1.1 is the highest version for which the client currently implements all advertised behavior.
+        var selected = (LlrpVersion)Math.Min((byte)versionResponse.SupportedVersion, (byte)LlrpVersion.Version1_1);
+        if ((byte)selected < (byte)LlrpVersion.Version1_0_1)
+        {
+            throw new LlrpProtocolException($"Reader advertised invalid supported version {(byte)versionResponse.SupportedVersion}.");
+        }
+
+        var setResponse = await RequestAsync(
+            LlrpMessageType.SetProtocolVersion,
+            LlrpMessageType.SetProtocolVersionResponse,
+            LlrpMessageBodies.EncodeSetProtocolVersion(selected),
+            timeout,
+            LlrpVersion.Version1_1,
+            cancellationToken).ConfigureAwait(false);
+
+        var setStatus = LlrpMessageBodies.DecodeRequiredStatus(setResponse.Payload.Span);
+        EnsureSuccess(setStatus, "Setting protocol version");
+        return selected;
+    }
+
+    public async Task StartInventoryAsync(
+        InventoryPlan plan,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (Capabilities is null)
+        {
+            throw new InvalidOperationException("Initialize the reader before starting inventory.");
+        }
+
+        if (plan.EffectiveAntennaIds.Any(id => id > Capabilities.MaximumAntennas))
+        {
+            throw new ArgumentOutOfRangeException(nameof(plan), "The inventory plan contains an unsupported antenna ID.");
+        }
+
+        await _inventoryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var added = false;
+        try
+        {
+            lock (_activeRoSpecs)
+            {
+                if (_activeRoSpecs.Contains(plan.RoSpecId))
+                {
+                    throw new InvalidOperationException($"ROSpec {plan.RoSpecId} is already active in this session.");
+                }
+            }
+
+            await ExecuteCommandAsync(
+                LlrpMessageType.AddRoSpec,
+                LlrpMessageType.AddRoSpecResponse,
+                LlrpInventoryMessageBuilder.BuildAddRoSpec(plan),
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+            added = true;
+
+            await ExecuteRoSpecIdCommandAsync(
+                LlrpMessageType.EnableRoSpec,
+                LlrpMessageType.EnableRoSpecResponse,
+                plan.RoSpecId,
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+            await ExecuteRoSpecIdCommandAsync(
+                LlrpMessageType.StartRoSpec,
+                LlrpMessageType.StartRoSpecResponse,
+                plan.RoSpecId,
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+
+            lock (_activeRoSpecs)
+            {
+                _activeRoSpecs.Add(plan.RoSpecId);
+            }
+        }
+        catch
+        {
+            if (added)
+            {
+                await TryDeleteRoSpecAsync(plan.RoSpecId, timeout).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+        finally
+        {
+            _inventoryGate.Release();
+        }
+    }
+
+    public async Task StopInventoryAsync(
+        uint roSpecId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        await _inventoryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_activeRoSpecs)
+            {
+                if (!_activeRoSpecs.Contains(roSpecId))
+                {
+                    throw new InvalidOperationException($"ROSpec {roSpecId} is not active in this session.");
+                }
+            }
+
+            await ExecuteRoSpecIdCommandAsync(
+                LlrpMessageType.StopRoSpec,
+                LlrpMessageType.StopRoSpecResponse,
+                roSpecId,
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+            await ExecuteRoSpecIdCommandAsync(
+                LlrpMessageType.DisableRoSpec,
+                LlrpMessageType.DisableRoSpecResponse,
+                roSpecId,
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+            await ExecuteRoSpecIdCommandAsync(
+                LlrpMessageType.DeleteRoSpec,
+                LlrpMessageType.DeleteRoSpecResponse,
+                roSpecId,
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+
+            lock (_activeRoSpecs)
+            {
+                _activeRoSpecs.Remove(roSpecId);
+            }
+        }
+        finally
+        {
+            _inventoryGate.Release();
+        }
+    }
+
+    public async Task<LlrpMessage> RequestAsync(
+        LlrpMessageType type,
+        LlrpMessageType expectedResponseType,
+        ReadOnlyMemory<byte> payload,
+        TimeSpan timeout,
+        LlrpVersion version = LlrpVersion.Version1_1,
+        CancellationToken cancellationToken = default)
+    {
+        if (State is not ReaderConnectionState.Connected)
+        {
+            throw new InvalidOperationException("The reader is not connected.");
+        }
+
+        var messageId = unchecked((uint)Interlocked.Increment(ref _nextMessageId));
+        var completion = new TaskCompletionSource<LlrpMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_pending.TryAdd(messageId, new PendingRequest(expectedResponseType, completion)))
+        {
+            throw new InvalidOperationException($"Message ID {messageId} is already pending.");
+        }
+
+        try
+        {
+            await _connection.SendAsync(new LlrpMessage(version, type, messageId, payload), cancellationToken)
+                .ConfigureAwait(false);
+            return await completion.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _pending.TryRemove(messageId, out _);
+        }
+    }
+
+    public ValueTask SendAsync(
+        LlrpMessageType type,
+        ReadOnlyMemory<byte> payload,
+        LlrpVersion version = LlrpVersion.Version1_1,
+        CancellationToken cancellationToken = default)
+    {
+        var messageId = unchecked((uint)Interlocked.Increment(ref _nextMessageId));
+        return _connection.SendAsync(new LlrpMessage(version, type, messageId, payload), cancellationToken);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _lifetime.CancelAsync().ConfigureAwait(false);
+        await _connection.DisposeAsync().ConfigureAwait(false);
+
+        if (_receiveLoop is not null)
+        {
+            try
+            {
+                await _receiveLoop.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        State = ReaderConnectionState.Disconnected;
+        _notifications.Writer.TryComplete();
+        _tagObservations.Writer.TryComplete();
+        foreach (var pending in _pending.Values)
+        {
+            pending.Completion.TrySetCanceled();
+        }
+
+        _lifetime.Dispose();
+        _inventoryGate.Dispose();
+    }
+
+    private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var message = await _connection.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+                if (message.Type is LlrpMessageType.Keepalive)
+                {
+                    await _connection.SendAsync(
+                        new LlrpMessage(message.Version, LlrpMessageType.KeepaliveAck, message.MessageId, ReadOnlyMemory<byte>.Empty),
+                        cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (message.Type is LlrpMessageType.RoAccessReport)
+                {
+                    foreach (var observation in LlrpTagReportDecoder.Decode(message, DateTimeOffset.UtcNow))
+                    {
+                        _tagObservations.Writer.TryWrite(observation);
+                    }
+                }
+
+                if (_pending.TryGetValue(message.MessageId, out var pending) &&
+                    (message.Type == pending.ExpectedResponseType || message.Type is LlrpMessageType.ErrorMessage) &&
+                    _pending.TryRemove(message.MessageId, out _))
+                {
+                    pending.Completion.TrySetResult(message);
+                }
+                else
+                {
+                    _notifications.Writer.TryWrite(message);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            State = ReaderConnectionState.Faulted;
+            _notifications.Writer.TryComplete(exception);
+            _tagObservations.Writer.TryComplete(exception);
+            foreach (var pending in _pending.Values)
+            {
+                pending.Completion.TrySetException(exception);
+            }
+        }
+    }
+
+    private static void EnsureSuccess(LlrpStatus status, string operation)
+    {
+        if (!status.IsSuccess)
+        {
+            throw new LlrpProtocolException($"{operation} failed: {status.Code} {status.Description}".TrimEnd());
+        }
+    }
+
+    private async Task ExecuteRoSpecIdCommandAsync(
+        LlrpMessageType requestType,
+        LlrpMessageType responseType,
+        uint roSpecId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        await ExecuteCommandAsync(
+            requestType,
+            responseType,
+            LlrpInventoryMessageBuilder.BuildRoSpecId(roSpecId),
+            timeout,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task ExecuteCommandAsync(
+        LlrpMessageType requestType,
+        LlrpMessageType responseType,
+        ReadOnlyMemory<byte> payload,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var response = await RequestAsync(
+            requestType,
+            responseType,
+            payload,
+            timeout,
+            ProtocolVersion,
+            cancellationToken).ConfigureAwait(false);
+        var status = LlrpMessageBodies.DecodeRequiredStatus(response.Payload.Span);
+        EnsureSuccess(status, requestType.ToString());
+    }
+
+    private async Task TryDeleteRoSpecAsync(uint roSpecId, TimeSpan timeout)
+    {
+        try
+        {
+            await ExecuteRoSpecIdCommandAsync(
+                LlrpMessageType.DeleteRoSpec,
+                LlrpMessageType.DeleteRoSpecResponse,
+                roSpecId,
+                timeout,
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Preserve the original setup failure. Reconciliation will clean this ID after reconnect.
+        }
+    }
+
+    private sealed record PendingRequest(
+        LlrpMessageType ExpectedResponseType,
+        TaskCompletionSource<LlrpMessage> Completion);
+}
+

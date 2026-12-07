@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <ProjectReference Include="../Llrp.Protocol/Llrp.Protocol.csproj" />
+    <ProjectReference Include="../Llrp.Transport/Llrp.Transport.csproj" />
+    <ProjectReference Include="../Rfid.Core/Rfid.Core.csproj" />
+    <ProjectReference Include="../Rfid.Readers.Llrp/Rfid.Readers.Llrp.csproj" />
+  </ItemGroup>
+</Project>
+

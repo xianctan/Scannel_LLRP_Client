@@ -1,0 +1,437 @@
+using System.Buffers.Binary;
+using System.Text;
+using System.Threading.Channels;
+using Llrp.Protocol;
+using Llrp.Transport;
+using Rfid.Core;
+using Rfid.Readers.Llrp;
+
+var tests = new (string Name, Action Run)[]
+{
+    ("Round trips a standard message", RoundTrip),
+    ("Encodes the header in network byte order", EncodesKnownHeader),
+    ("Rejects a truncated message", RejectsTruncatedMessage),
+    ("Rejects non-zero reserved bits", RejectsReservedBits),
+    ("Round trips TLV parameters", RoundTripsTlvParameters),
+    ("Uses the standard LLRP 2.0 header value", UsesCorrectVersionTwoHeaderValue),
+    ("Decodes Impinj GeneralDeviceCapabilities", DecodesImpinjGeneralDeviceCapabilities),
+    ("Negotiates and discovers reader capabilities", NegotiatesAndDiscoversCapabilities),
+    ("Falls back for LLRP 1.0.1 readers", FallsBackForLegacyReaders),
+    ("Runs inventory and decodes tag reports", RunsInventoryAndDecodesTagReports)
+};
+
+var failures = new List<string>();
+foreach (var test in tests)
+{
+    try
+    {
+        test.Run();
+        Console.WriteLine($"PASS {test.Name}");
+    }
+    catch (Exception exception)
+    {
+        failures.Add($"FAIL {test.Name}: {exception.Message}");
+    }
+}
+
+foreach (var failure in failures)
+{
+    Console.Error.WriteLine(failure);
+}
+
+return failures.Count == 0 ? 0 : 1;
+
+static void RoundTrip()
+{
+    var original = new LlrpMessage(
+        LlrpVersion.Version1_1,
+        LlrpMessageType.GetReaderCapabilities,
+        0x01020304,
+        new byte[] { 0xAA, 0xBB, 0xCC });
+
+    var decoded = LlrpMessageCodec.Decode(LlrpMessageCodec.Encode(original));
+    Equal(original.Version, decoded.Version);
+    Equal(original.Type, decoded.Type);
+    Equal(original.MessageId, decoded.MessageId);
+    True(original.Payload.Span.SequenceEqual(decoded.Payload.Span), "Payload did not round trip.");
+}
+
+static void EncodesKnownHeader()
+{
+    var message = new LlrpMessage(
+        LlrpVersion.Version1_0_1,
+        LlrpMessageType.GetReaderCapabilities,
+        0x01020304,
+        ReadOnlyMemory<byte>.Empty);
+    var bytes = LlrpMessageCodec.Encode(message);
+    var expected = new byte[] { 0x04, 0x01, 0, 0, 0, 10, 1, 2, 3, 4 };
+    True(bytes.SequenceEqual(expected), $"Expected {Convert.ToHexString(expected)}, got {Convert.ToHexString(bytes)}.");
+}
+
+static void RejectsTruncatedMessage()
+{
+    Throws<LlrpProtocolException>(() => LlrpMessageCodec.Decode(new byte[9]));
+}
+
+static void RejectsReservedBits()
+{
+    var bytes = new byte[] { 0xE4, 0x01, 0, 0, 0, 10, 0, 0, 0, 1 };
+    Throws<LlrpProtocolException>(() => LlrpMessageCodec.Decode(bytes));
+}
+
+static void RoundTripsTlvParameters()
+{
+    var original = new LlrpTlvParameter((ushort)LlrpParameterType.LlrpStatus, new byte[] { 0, 0, 0, 0 });
+    var encoded = LlrpTlvParameterCodec.Encode(original);
+    var decoded = LlrpTlvParameterCodec.DecodeMany(encoded);
+    Equal(1, decoded.Count);
+    Equal(original.Type, decoded[0].Type);
+    True(original.Value.Span.SequenceEqual(decoded[0].Value.Span), "TLV value did not round trip.");
+}
+
+static void UsesCorrectVersionTwoHeaderValue()
+{
+    Equal((byte)3, (byte)LlrpVersion.Version2_0);
+}
+
+static void DecodesImpinjGeneralDeviceCapabilities()
+{
+    // Captured from an Impinj R700. The flags and reserved bits occupy two bytes.
+    var generalValue = Convert.FromHexString(
+        "000440000000651A001E889C001D" +
+        "382E322E322B6769742E30633637643764612D6275696C642E32393137");
+    var status = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.LlrpStatus,
+        new byte[] { 0, 0, 0, 0 }));
+    var general = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.GeneralDeviceCapabilities,
+        generalValue));
+    var payload = new byte[status.Length + general.Length];
+    status.CopyTo(payload, 0);
+    general.CopyTo(payload, status.Length);
+
+    var capabilities = LlrpReaderCapabilitiesDecoder.Decode(new LlrpMessage(
+        LlrpVersion.Version1_1,
+        LlrpMessageType.GetReaderCapabilitiesResponse,
+        1,
+        payload));
+
+    Equal((ushort)4, capabilities.MaximumAntennas);
+    Equal((uint)25882, capabilities.ManufacturerEnterpriseNumber);
+    Equal((uint)2001052, capabilities.ModelNumber);
+    Equal("8.2.2+git.0c67d7da-build.2917", capabilities.FirmwareVersion);
+    True(!capabilities.CanSetAntennaProperties, "Unexpected antenna-properties capability.");
+    True(capabilities.HasUtcClock, "Expected UTC clock capability.");
+}
+
+static void NegotiatesAndDiscoversCapabilities()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("simulated-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+
+        Equal(LlrpVersion.Version1_1, session.ProtocolVersion);
+        True(session.Capabilities is not null, "Capabilities were not populated.");
+        Equal((uint)25882, session.Capabilities!.ManufacturerEnterpriseNumber);
+        Equal((uint)2001001, session.Capabilities.ModelNumber);
+        Equal("sim-1.2.3", session.Capabilities.FirmwareVersion);
+        Equal((ushort)4, session.Capabilities.MaximumAntennas);
+        Equal((ushort)2, session.Capabilities.GpiCount!.Value);
+        Equal((ushort)3, session.Capabilities.GpoCount!.Value);
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void FallsBackForLegacyReaders()
+{
+    var connection = new SimulatedLlrpConnection(legacyVersionOnly: true);
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("legacy-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+
+        Equal(LlrpVersion.Version1_0_1, session.ProtocolVersion);
+        True(
+            connection.SentMessages.All(message => message.Type is not LlrpMessageType.SetProtocolVersion),
+            "A legacy reader must not receive SET_PROTOCOL_VERSION after rejecting version negotiation.");
+        var capabilitiesRequest = connection.SentMessages.Single(message =>
+            message.Type is LlrpMessageType.GetReaderCapabilities);
+        Equal(LlrpVersion.Version1_0_1, capabilitiesRequest.Version);
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void RunsInventoryAndDecodesTagReports()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("inventory-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StartInventoryAsync(
+            new InventoryPlan(1001, [1, 2]),
+            TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+
+        var observation = session.TagObservations.ReadAsync().AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Equal("300833B2DDD9014000000001", observation.Epc);
+        Equal((ushort)2, observation.AntennaId!.Value);
+        Equal(-45d, observation.PeakRssiDbm!.Value);
+        Equal((uint)3, observation.SeenCount);
+        Equal((uint)1001, observation.RoSpecId!.Value);
+        Equal(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000), observation.ObservedAt);
+
+        var variableLengthObservation = session.TagObservations.ReadAsync().AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Equal("E200341201234567", variableLengthObservation.Epc);
+        Equal((ushort)1, variableLengthObservation.AntennaId!.Value);
+
+        session.StopInventoryAsync(1001, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Equal(0, session.ActiveRoSpecIds.Count);
+
+        var inventoryCommands = connection.SentMessages
+            .Where(message => message.Type is
+                LlrpMessageType.AddRoSpec or
+                LlrpMessageType.EnableRoSpec or
+                LlrpMessageType.StartRoSpec or
+                LlrpMessageType.StopRoSpec or
+                LlrpMessageType.DisableRoSpec or
+                LlrpMessageType.DeleteRoSpec)
+            .Select(message => message.Type)
+            .ToArray();
+        var expected = new[]
+        {
+            LlrpMessageType.AddRoSpec,
+            LlrpMessageType.EnableRoSpec,
+            LlrpMessageType.StartRoSpec,
+            LlrpMessageType.StopRoSpec,
+            LlrpMessageType.DisableRoSpec,
+            LlrpMessageType.DeleteRoSpec
+        };
+        True(inventoryCommands.SequenceEqual(expected), "Inventory lifecycle commands were sent out of order.");
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void Equal<T>(T expected, T actual)
+{
+    if (!EqualityComparer<T>.Default.Equals(expected, actual))
+    {
+        throw new InvalidOperationException($"Expected {expected}, got {actual}.");
+    }
+}
+
+static void True(bool condition, string message)
+{
+    if (!condition)
+    {
+        throw new InvalidOperationException(message);
+    }
+}
+
+static void Throws<TException>(Action action) where TException : Exception
+{
+    try
+    {
+        action();
+    }
+    catch (TException)
+    {
+        return;
+    }
+
+    throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
+}
+
+sealed class SimulatedLlrpConnection : ILlrpConnection
+{
+    private readonly Channel<LlrpMessage> _responses = Channel.CreateUnbounded<LlrpMessage>();
+    private readonly bool _legacyVersionOnly;
+
+    public SimulatedLlrpConnection(bool legacyVersionOnly = false)
+    {
+        _legacyVersionOnly = legacyVersionOnly;
+    }
+
+    public bool IsConnected { get; private set; }
+    public List<LlrpMessage> SentMessages { get; } = [];
+
+    public ValueTask ConnectAsync(string host, int port = 5084, CancellationToken cancellationToken = default)
+    {
+        IsConnected = true;
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask SendAsync(LlrpMessage message, CancellationToken cancellationToken = default)
+    {
+        SentMessages.Add(message);
+        var response = message.Type switch
+        {
+            LlrpMessageType.GetSupportedVersion when _legacyVersionOnly => new LlrpMessage(
+                LlrpVersion.Version1_1,
+                LlrpMessageType.ErrorMessage,
+                message.MessageId,
+                BuildStatus(LlrpStatusCode.UnsupportedVersion)),
+            LlrpMessageType.GetSupportedVersion => new LlrpMessage(
+                LlrpVersion.Version1_1,
+                LlrpMessageType.GetSupportedVersionResponse,
+                message.MessageId,
+                BuildVersionResponse()),
+            LlrpMessageType.SetProtocolVersion => new LlrpMessage(
+                LlrpVersion.Version1_1,
+                LlrpMessageType.SetProtocolVersionResponse,
+                message.MessageId,
+                BuildSuccessStatus()),
+            LlrpMessageType.GetReaderCapabilities => new LlrpMessage(
+                LlrpVersion.Version1_1,
+                LlrpMessageType.GetReaderCapabilitiesResponse,
+                message.MessageId,
+                BuildCapabilitiesResponse()),
+            LlrpMessageType.AddRoSpec => BuildSuccessResponse(message, LlrpMessageType.AddRoSpecResponse),
+            LlrpMessageType.EnableRoSpec => BuildSuccessResponse(message, LlrpMessageType.EnableRoSpecResponse),
+            LlrpMessageType.StartRoSpec => BuildSuccessResponse(message, LlrpMessageType.StartRoSpecResponse),
+            LlrpMessageType.StopRoSpec => BuildSuccessResponse(message, LlrpMessageType.StopRoSpecResponse),
+            LlrpMessageType.DisableRoSpec => BuildSuccessResponse(message, LlrpMessageType.DisableRoSpecResponse),
+            LlrpMessageType.DeleteRoSpec => BuildSuccessResponse(message, LlrpMessageType.DeleteRoSpecResponse),
+            _ => null
+        };
+
+        if (response is not null)
+        {
+            _responses.Writer.TryWrite(response);
+        }
+
+        if (message.Type is LlrpMessageType.StartRoSpec)
+        {
+            _responses.Writer.TryWrite(new LlrpMessage(
+                message.Version,
+                LlrpMessageType.RoAccessReport,
+                9000,
+                BuildTagReport()));
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<LlrpMessage> ReceiveAsync(CancellationToken cancellationToken = default) =>
+        _responses.Reader.ReadAsync(cancellationToken);
+
+    public ValueTask DisposeAsync()
+    {
+        IsConnected = false;
+        _responses.Writer.TryComplete();
+        return ValueTask.CompletedTask;
+    }
+
+    private static byte[] BuildVersionResponse()
+    {
+        var status = BuildSuccessStatus();
+        var bytes = new byte[2 + status.Length];
+        bytes[0] = (byte)LlrpVersion.Version1_0_1;
+        bytes[1] = (byte)LlrpVersion.Version1_1;
+        status.CopyTo(bytes, 2);
+        return bytes;
+    }
+
+    private static LlrpMessage BuildSuccessResponse(LlrpMessage request, LlrpMessageType responseType) =>
+        new(request.Version, responseType, request.MessageId, BuildSuccessStatus());
+
+    private static byte[] BuildTagReport()
+    {
+        var epc = Convert.FromHexString("300833B2DDD9014000000001");
+        var inner = new byte[1 + 12 + 5 + 3 + 2 + 9 + 3];
+        var offset = 0;
+        inner[offset++] = 0x8D;
+        epc.CopyTo(inner, offset);
+        offset += epc.Length;
+
+        inner[offset++] = 0x89;
+        BinaryPrimitives.WriteUInt32BigEndian(inner.AsSpan(offset), 1001);
+        offset += 4;
+        inner[offset++] = 0x81;
+        BinaryPrimitives.WriteUInt16BigEndian(inner.AsSpan(offset), 2);
+        offset += 2;
+        inner[offset++] = 0x86;
+        inner[offset++] = unchecked((byte)-45);
+        inner[offset++] = 0x82;
+        BinaryPrimitives.WriteUInt64BigEndian(inner.AsSpan(offset), 1_700_000_000_000_000);
+        offset += 8;
+        inner[offset++] = 0x88;
+        BinaryPrimitives.WriteUInt16BigEndian(inner.AsSpan(offset), 3);
+
+        var firstTag = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.TagReportData,
+            inner));
+
+        var variableEpc = Convert.FromHexString("E200341201234567");
+        var epcValue = new byte[2 + variableEpc.Length];
+        BinaryPrimitives.WriteUInt16BigEndian(epcValue, 64);
+        variableEpc.CopyTo(epcValue, 2);
+        var epcData = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.EpcData,
+            epcValue));
+        var secondInner = new byte[epcData.Length + 3];
+        epcData.CopyTo(secondInner, 0);
+        secondInner[epcData.Length] = 0x81;
+        BinaryPrimitives.WriteUInt16BigEndian(secondInner.AsSpan(epcData.Length + 1), 1);
+        var secondTag = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.TagReportData,
+            secondInner));
+
+        var report = new byte[firstTag.Length + secondTag.Length];
+        firstTag.CopyTo(report, 0);
+        secondTag.CopyTo(report, firstTag.Length);
+        return report;
+    }
+
+    private static byte[] BuildCapabilitiesResponse()
+    {
+        var firmware = Encoding.UTF8.GetBytes("sim-1.2.3");
+        var gpioValue = new byte[4];
+        BinaryPrimitives.WriteUInt16BigEndian(gpioValue, 2);
+        BinaryPrimitives.WriteUInt16BigEndian(gpioValue.AsSpan(2), 3);
+        var gpio = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.GpioCapabilities,
+            gpioValue));
+
+        var generalValue = new byte[14 + firmware.Length + gpio.Length];
+        BinaryPrimitives.WriteUInt16BigEndian(generalValue, 4);
+        generalValue[2] = 0xC0;
+        BinaryPrimitives.WriteUInt32BigEndian(generalValue.AsSpan(4), 25882);
+        BinaryPrimitives.WriteUInt32BigEndian(generalValue.AsSpan(8), 2001001);
+        BinaryPrimitives.WriteUInt16BigEndian(generalValue.AsSpan(12), (ushort)firmware.Length);
+        firmware.CopyTo(generalValue, 14);
+        gpio.CopyTo(generalValue, 14 + firmware.Length);
+
+        var general = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.GeneralDeviceCapabilities,
+            generalValue));
+        var status = BuildSuccessStatus();
+        var response = new byte[status.Length + general.Length];
+        status.CopyTo(response, 0);
+        general.CopyTo(response, status.Length);
+        return response;
+    }
+
+    private static byte[] BuildSuccessStatus() => BuildStatus(LlrpStatusCode.Success);
+
+    private static byte[] BuildStatus(LlrpStatusCode code) =>
+        LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.LlrpStatus,
+            new byte[] { (byte)((ushort)code >> 8), (byte)code, 0, 0 }));
+}
+

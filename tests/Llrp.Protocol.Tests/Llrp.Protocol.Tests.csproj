@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Llrp.Protocol/Llrp.Protocol.csproj" />
+    <ProjectReference Include="../../src/Llrp.Transport/Llrp.Transport.csproj" />
+    <ProjectReference Include="../../src/Rfid.Core/Rfid.Core.csproj" />
+    <ProjectReference Include="../../src/Rfid.Readers.Llrp/Rfid.Readers.Llrp.csproj" />
+  </ItemGroup>
+</Project>
+

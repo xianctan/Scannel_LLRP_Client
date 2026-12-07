@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Llrp.Protocol/Llrp.Protocol.csproj" />
+    <ProjectReference Include="../Llrp.Transport/Llrp.Transport.csproj" />
+    <ProjectReference Include="../Rfid.Core/Rfid.Core.csproj" />
+  </ItemGroup>
+</Project>
+

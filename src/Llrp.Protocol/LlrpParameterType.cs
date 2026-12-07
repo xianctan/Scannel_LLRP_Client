@@ -1,0 +1,29 @@
+namespace Llrp.Protocol;
+
+public enum LlrpParameterType : ushort
+{
+    GeneralDeviceCapabilities = 137,
+    ReceiveSensitivityTableEntry = 139,
+    PerAntennaAirProtocol = 140,
+    GpioCapabilities = 141,
+    LlrpCapabilities = 142,
+    RegulatoryCapabilities = 143,
+    UhfBandCapabilities = 144,
+    RoSpec = 177,
+    RoBoundarySpec = 178,
+    RoSpecStartTrigger = 179,
+    RoSpecStopTrigger = 182,
+    AiSpec = 183,
+    AiSpecStopTrigger = 184,
+    InventoryParameterSpec = 186,
+    RoReportSpec = 237,
+    TagReportContentSelector = 238,
+    TagReportData = 240,
+    EpcData = 241,
+    LlrpStatus = 287,
+    FieldError = 288,
+    ParameterError = 289,
+    Custom = 1023
+}
+
+

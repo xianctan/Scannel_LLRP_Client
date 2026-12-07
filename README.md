@@ -1,0 +1,67 @@
+# Cross-platform LLRP client
+
+An early implementation of a vendor-neutral UHF RFID reader service. The core targets .NET 9 and runs on Windows, macOS, and Linux.
+
+## Current milestone
+
+- LLRP 10-byte message-header encoding and decoding
+- TCP transport with correct framing across partial network reads
+- Concurrent request/response matching by LLRP message ID
+- Bounded channel for unsolicited reports and notifications
+- Minimal HTTP API for connecting and disconnecting readers
+- LLRP 1.1 version negotiation with standards-compliant 1.0.1 fallback
+- Reader capability discovery, including identity, firmware, antennas, and GPIO counts
+- Generic TLV parameter framing with unknown-parameter preservation
+- Standards-based ROSpec add/enable/start and stop/disable/delete lifecycle
+- EPC-96 and variable-length EPC tag-report decoding
+- Bounded normalized tag-observation stream
+- Dependency-free protocol smoke tests
+
+Reader configuration, tag filtering, access operations, and vendor extensions are the next milestones.
+
+## Build and test
+
+```sh
+dotnet build LlrpClient.sln
+dotnet run --project tests/Llrp.Protocol.Tests
+```
+
+Run the service:
+
+```sh
+dotnet run --project src/Rfid.Service
+```
+
+Connect a reader:
+
+```sh
+curl -X POST http://localhost:5000/api/readers/loading-dock-1/connect \
+  -H 'Content-Type: application/json' \
+  -d '{"host":"192.168.1.50","port":5084}'
+```
+
+The actual development URL is printed at service startup and can be fixed using `ASPNETCORE_URLS`.
+
+Start inventory on all antennas and report each tag:
+
+```sh
+curl -X POST http://localhost:5000/api/readers/loading-dock-1/inventory/start \
+  -H 'Content-Type: application/json' \
+  -d '{"roSpecId":1001,"antennaIds":[0],"reportEveryTags":1}'
+```
+
+Stream normalized tag observations as newline-delimited JSON:
+
+```sh
+curl -N http://localhost:5000/api/readers/loading-dock-1/tags
+```
+
+Stop inventory and remove only the application-owned ROSpec:
+
+```sh
+curl -X DELETE http://localhost:5000/api/readers/loading-dock-1/inventory/1001
+```
+
+## Design rule
+
+LLRP wire models stay inside the protocol and reader-adapter projects. Applications consume stable RFID concepts so additional proprietary reader protocols can be added without changing the application API.
