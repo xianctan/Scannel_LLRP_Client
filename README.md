@@ -40,6 +40,10 @@ curl -X POST http://localhost:5000/api/readers/loading-dock-1/connect \
   -d '{"host":"192.168.1.50","port":5084}'
 ```
 
+Hostnames are resolved to all available addresses. Link-local IPv6 is attempted first when advertised by
+mDNS, followed by IPv4 and other IPv6 addresses. Each address attempt is bounded so an unreachable route
+cannot leave the API request waiting for the operating system's full TCP timeout.
+
 The actual development URL is printed at service startup and can be fixed using `ASPNETCORE_URLS`.
 
 Start inventory on all antennas and report each tag:

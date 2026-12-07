@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
 using Llrp.Protocol;
@@ -14,6 +16,7 @@ var tests = new (string Name, Action Run)[]
     ("Rejects non-zero reserved bits", RejectsReservedBits),
     ("Round trips TLV parameters", RoundTripsTlvParameters),
     ("Uses the standard LLRP 2.0 header value", UsesCorrectVersionTwoHeaderValue),
+    ("Connects TCP transport through hostname resolution", ConnectsTcpTransportThroughHostnameResolution),
     ("Decodes Impinj GeneralDeviceCapabilities", DecodesImpinjGeneralDeviceCapabilities),
     ("Negotiates and discovers reader capabilities", NegotiatesAndDiscoversCapabilities),
     ("Falls back for LLRP 1.0.1 readers", FallsBackForLegacyReaders),
@@ -92,6 +95,25 @@ static void RoundTripsTlvParameters()
 static void UsesCorrectVersionTwoHeaderValue()
 {
     Equal((byte)3, (byte)LlrpVersion.Version2_0);
+}
+
+static void ConnectsTcpTransportThroughHostnameResolution()
+{
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    var connection = new TcpLlrpConnection(connectTimeout: TimeSpan.FromSeconds(2));
+    try
+    {
+        connection.ConnectAsync("localhost", port).AsTask().GetAwaiter().GetResult();
+        using var accepted = listener.AcceptTcpClientAsync()
+            .WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+        True(connection.IsConnected, "TCP transport did not report a connected state.");
+    }
+    finally
+    {
+        connection.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
 }
 
 static void DecodesImpinjGeneralDeviceCapabilities()

@@ -1,13 +1,19 @@
 using System.Buffers.Binary;
+using System.Net;
 using System.Net.Sockets;
 using Llrp.Protocol;
 
 namespace Llrp.Transport;
 
-public sealed class TcpLlrpConnection(int maximumMessageLength = LlrpMessageCodec.DefaultMaximumMessageLength)
+public sealed class TcpLlrpConnection(
+    int maximumMessageLength = LlrpMessageCodec.DefaultMaximumMessageLength,
+    TimeSpan? connectTimeout = null)
     : ILlrpConnection
 {
+    private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaximumAddressAttemptTime = TimeSpan.FromSeconds(2);
     private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly TimeSpan _connectTimeout = connectTimeout ?? DefaultConnectTimeout;
     private TcpClient? _client;
     private NetworkStream? _stream;
 
@@ -26,18 +32,72 @@ public sealed class TcpLlrpConnection(int maximumMessageLength = LlrpMessageCode
             throw new InvalidOperationException("This connection has already been used.");
         }
 
-        var client = new TcpClient { NoDelay = true };
+        if (_connectTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(connectTimeout), "Connection timeout must be positive.");
+        }
+
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(_connectTimeout);
+
+        IPAddress[] addresses;
         try
         {
-            await client.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
-            _client = client;
-            _stream = client.GetStream();
+            addresses = await Dns.GetHostAddressesAsync(host, timeoutSource.Token).ConfigureAwait(false);
         }
-        catch
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            client.Dispose();
-            throw;
+            throw new TimeoutException($"Resolving reader host '{host}' exceeded {_connectTimeout.TotalSeconds:g} seconds.");
         }
+
+        var candidates = addresses
+            .Distinct()
+            .OrderBy(AddressPreference)
+            .ToArray();
+        if (candidates.Length == 0)
+        {
+            throw new SocketException((int)SocketError.HostNotFound);
+        }
+
+        var failures = new List<string>();
+        foreach (var address in candidates)
+        {
+            var client = new TcpClient(address.AddressFamily) { NoDelay = true };
+            using var attemptSource = CancellationTokenSource.CreateLinkedTokenSource(timeoutSource.Token);
+            attemptSource.CancelAfter(MaximumAddressAttemptTime);
+            try
+            {
+                await client.ConnectAsync(address, port, attemptSource.Token).ConfigureAwait(false);
+                _client = client;
+                _stream = client.GetStream();
+                return;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                failures.Add($"{FormatEndpoint(address, port)} timed out");
+            }
+            catch (SocketException exception)
+            {
+                failures.Add($"{FormatEndpoint(address, port)}: {exception.Message}");
+            }
+            finally
+            {
+                if (!client.Connected)
+                {
+                    client.Dispose();
+                }
+            }
+
+            if (timeoutSource.IsCancellationRequested)
+            {
+                break;
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var detail = failures.Count == 0 ? "No resolved address accepted the connection." : string.Join("; ", failures);
+        throw new TimeoutException(
+            $"Could not connect to LLRP reader '{host}:{port}' within {_connectTimeout.TotalSeconds:g} seconds. {detail}");
     }
 
     public async ValueTask SendAsync(LlrpMessage message, CancellationToken cancellationToken = default)
@@ -88,5 +148,20 @@ public sealed class TcpLlrpConnection(int maximumMessageLength = LlrpMessageCode
 
     private NetworkStream GetStream() =>
         _stream ?? throw new InvalidOperationException("The LLRP connection is not connected.");
+
+    private static int AddressPreference(IPAddress address)
+    {
+        if (address.AddressFamily == AddressFamily.InterNetworkV6 && address.IsIPv6LinkLocal)
+        {
+            return 0;
+        }
+
+        return address.AddressFamily == AddressFamily.InterNetwork ? 1 : 2;
+    }
+
+    private static string FormatEndpoint(IPAddress address, int port) =>
+        address.AddressFamily == AddressFamily.InterNetworkV6
+            ? $"[{address}]:{port}"
+            : $"{address}:{port}";
 }
 
