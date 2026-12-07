@@ -8,8 +8,21 @@ using Rfid.Readers.Llrp;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<ReaderSessionRegistry>();
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("DesktopClient", policy =>
+        policy.WithOrigins(
+                "http://localhost:1420",
+                "http://127.0.0.1:1420",
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost")
+            .AllowAnyHeader()
+            .AllowAnyMethod());
+});
 
 var app = builder.Build();
+app.UseCors("DesktopClient");
 
 app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 

@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RfidApi, type ReaderSnapshot, type TagObservation } from "./api";
+import "./App.css";
+
+const API_URL = "http://127.0.0.1:5099";
+const DEFAULT_ROSPEC_ID = 1001;
+
+interface TagRow extends TagObservation { totalReads: number }
+
+function App() {
+  const api = useMemo(() => new RfidApi(API_URL), []);
+  const [readerId, setReaderId] = useState("impinj-143129");
+  const [host, setHost] = useState("impinj-14-31-29.local");
+  const [port, setPort] = useState(5084);
+  const [reader, setReader] = useState<ReaderSnapshot | null>(null);
+  const [selectedAntennas, setSelectedAntennas] = useState<number[]>([1, 2, 3, 4]);
+  const [tags, setTags] = useState<Map<string, TagRow>>(new Map());
+  const [search, setSearch] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [serviceOnline, setServiceOnline] = useState(false);
+  const [readRate, setReadRate] = useState(0);
+  const readsSinceSample = useRef(0);
+  const streamController = useRef<AbortController | null>(null);
+
+  const connected = reader?.state === "Connected";
+  const activeRoSpecId = reader?.activeRoSpecIds[0];
+  const inventoryRunning = activeRoSpecId !== undefined;
+  const antennaCount = reader?.capabilities?.maximumAntennas ?? 4;
+
+  const refresh = useCallback(async () => {
+    try {
+      const readers = await api.readers();
+      setServiceOnline(true);
+      setReader(readers.find((item) => item.id === readerId) ?? readers[0] ?? null);
+    } catch {
+      setServiceOnline(false);
+    }
+  }, [api, readerId]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 5000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setReadRate(readsSinceSample.current);
+      readsSinceSample.current = 0;
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => () => streamController.current?.abort(), []);
+
+  function reportError(value: unknown) {
+    setError(value instanceof Error ? value.message : String(value));
+  }
+
+  function beginTagStream(id: string) {
+    streamController.current?.abort();
+    const controller = new AbortController();
+    streamController.current = controller;
+    void api.streamTags(id, controller.signal, (tag) => {
+      readsSinceSample.current += tag.seenCount;
+      setTags((current) => {
+        const next = new Map(current);
+        const existing = next.get(tag.epc);
+        next.set(tag.epc, { ...tag, totalReads: (existing?.totalReads ?? 0) + tag.seenCount });
+        return next;
+      });
+    }).catch((value: unknown) => {
+      if (!controller.signal.aborted) reportError(value);
+    });
+  }
+
+  async function perform(action: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try { await action(); } catch (value) { reportError(value); } finally { setBusy(false); }
+  }
+
+  function connect() {
+    void perform(async () => {
+      const snapshot = await api.connect({ readerId, host, port });
+      setReader(snapshot);
+      setServiceOnline(true);
+      const count = snapshot.capabilities?.maximumAntennas ?? 1;
+      setSelectedAntennas(Array.from({ length: count }, (_, index) => index + 1));
+    });
+  }
+
+  function disconnect() {
+    void perform(async () => {
+      streamController.current?.abort();
+      await api.disconnect(readerId);
+      setReader(null);
+      setTags(new Map());
+      setReadRate(0);
+    });
+  }
+
+  function startInventory() {
+    void perform(async () => {
+      if (selectedAntennas.length === 0) throw new Error("Select at least one antenna.");
+      const snapshot = await api.startInventory(readerId, DEFAULT_ROSPEC_ID, selectedAntennas);
+      setReader(snapshot);
+      beginTagStream(readerId);
+    });
+  }
+
+  function stopInventory() {
+    void perform(async () => {
+      streamController.current?.abort();
+      const snapshot = await api.stopInventory(readerId, activeRoSpecId ?? DEFAULT_ROSPEC_ID);
+      setReader(snapshot);
+      setReadRate(0);
+    });
+  }
+
+  function toggleAntenna(id: number) {
+    setSelectedAntennas((current) => current.includes(id)
+      ? current.filter((value) => value !== id)
+      : [...current, id].sort());
+  }
+
+  const visibleTags = [...tags.values()]
+    .filter((tag) => tag.epc.toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt));
+  const totalReads = [...tags.values()].reduce((sum, tag) => sum + tag.totalReads, 0);
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-mark">RF</div>
+        <nav aria-label="Main navigation">
+          <button className="nav-item active" aria-label="Inventory">⌁</button>
+          <button className="nav-item" aria-label="Readers">◫</button>
+          <button className="nav-item" aria-label="Settings">⚙</button>
+        </nav>
+        <div className={`service-light ${serviceOnline ? "online" : ""}`} title="Local service status" />
+      </aside>
+
+      <main>
+        <header className="topbar">
+          <div><p className="eyebrow">RFID OPERATIONS</p><h1>LLRP Console</h1></div>
+          <div className={`connection-pill ${connected ? "connected" : ""}`}>
+            <span className="status-dot" />{connected ? "Reader connected" : "Reader offline"}
+          </div>
+        </header>
+
+        {error && <div className="error-banner"><span>!</span>{error}<button onClick={() => setError(null)}>×</button></div>}
+
+        <section className="reader-panel">
+          <div className="reader-heading">
+            <div className="reader-icon">▥</div>
+            <div><p className="section-label">READER ENDPOINT</p><h2>{connected ? reader.id : "Connect an LLRP reader"}</h2>{connected && <p className="muted">{reader.host}:{reader.port}</p>}</div>
+          </div>
+
+          {!connected ? (
+            <div className="connect-form">
+              <label>Reader ID<input value={readerId} onChange={(event) => setReaderId(event.target.value)} /></label>
+              <label>Hostname or IP<input value={host} onChange={(event) => setHost(event.target.value)} /></label>
+              <label>Port<input type="number" value={port} onChange={(event) => setPort(Number(event.target.value))} /></label>
+              <button className="primary" onClick={connect} disabled={busy || !readerId || !host}>{busy ? "Connecting…" : "Connect reader"}</button>
+            </div>
+          ) : (
+            <div className="reader-details">
+              <div><span>MODEL</span><strong>{reader.capabilities?.modelNumber ?? "—"}</strong></div>
+              <div><span>FIRMWARE</span><strong>{reader.capabilities?.firmwareVersion.split("+")[0] ?? "—"}</strong></div>
+              <div><span>PROTOCOL</span><strong>{reader.protocolVersion.replace("Version", "LLRP ").replace(/_/g, ".")}</strong></div>
+              <div><span>ANTENNAS</span><strong>{antennaCount}</strong></div>
+              <button className="ghost danger" onClick={disconnect} disabled={busy || inventoryRunning}>Disconnect</button>
+            </div>
+          )}
+        </section>
+
+        <section className="workspace-grid">
+          <div className="control-card">
+            <div className="card-title"><div><p className="section-label">INVENTORY</p><h2>Read control</h2></div><span className={`live-badge ${inventoryRunning ? "active" : ""}`}>{inventoryRunning ? "LIVE" : "IDLE"}</span></div>
+            <div className="antenna-section">
+              <p className="field-label">ACTIVE ANTENNAS</p>
+              <div className="antenna-grid">
+                {Array.from({ length: antennaCount }, (_, index) => index + 1).map((id) => (
+                  <button key={id} className={selectedAntennas.includes(id) ? "selected" : ""} onClick={() => toggleAntenna(id)} disabled={!connected || inventoryRunning}>
+                    <span className="antenna-wave">⌁</span><span>A{id}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button className={inventoryRunning ? "stop-button" : "start-button"} onClick={inventoryRunning ? stopInventory : startInventory} disabled={!connected || busy}>
+              <span>{inventoryRunning ? "■" : "▶"}</span>{inventoryRunning ? "Stop inventory" : "Start inventory"}
+            </button>
+            <div className="mini-stats">
+              <div><span>READ RATE</span><strong>{readRate}<small>/s</small></strong></div>
+              <div><span>UNIQUE TAGS</span><strong>{tags.size}</strong></div>
+              <div><span>TOTAL READS</span><strong>{totalReads}</strong></div>
+            </div>
+          </div>
+
+          <div className="tag-card">
+            <div className="tag-toolbar">
+              <div><p className="section-label">LIVE DATA</p><h2>Tag observations</h2></div>
+              <div className="toolbar-actions">
+                <div className="search-box"><span>⌕</span><input placeholder="Filter EPC…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+                <button className="clear-button" onClick={() => setTags(new Map())}>Clear</button>
+              </div>
+            </div>
+            <div className="tag-table-wrap">
+              <table>
+                <thead><tr><th>EPC</th><th>ANT</th><th>RSSI</th><th>READS</th><th>LAST SEEN</th></tr></thead>
+                <tbody>{visibleTags.map((tag) => (
+                  <tr key={tag.epc}>
+                    <td><span className="epc-value">{tag.epc}</span></td>
+                    <td><span className="antenna-chip">A{tag.antennaId ?? "—"}</span></td>
+                    <td><span className="rssi-value">{tag.peakRssiDbm?.toFixed(0) ?? "—"} <small>dBm</small></span></td>
+                    <td>{tag.totalReads.toLocaleString()}</td><td>{new Date(tag.observedAt).toLocaleTimeString()}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+              {visibleTags.length === 0 && (
+                <div className="empty-state"><div className="empty-rings">⌁</div><h3>{inventoryRunning ? "Listening for tags" : "Inventory is stopped"}</h3><p>{inventoryRunning ? "Tag reads will appear here in real time." : "Start inventory to begin collecting tag observations."}</p></div>
+              )}
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+export default App;

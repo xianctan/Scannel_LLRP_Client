@@ -1,0 +1,106 @@
+export interface ReaderCapabilities {
+  manufacturerEnterpriseNumber: number;
+  modelNumber: number;
+  firmwareVersion: string;
+  maximumAntennas: number;
+  canSetAntennaProperties: boolean;
+  hasUtcClock: boolean;
+  gpiCount: number | null;
+  gpoCount: number | null;
+}
+
+export interface ReaderSnapshot {
+  id: string;
+  host: string | null;
+  port: number | null;
+  state: string;
+  protocolVersion: string;
+  capabilities: ReaderCapabilities | null;
+  activeRoSpecIds: number[];
+}
+
+export interface TagObservation {
+  epc: string;
+  antennaId: number | null;
+  peakRssiDbm: number | null;
+  observedAt: string;
+  seenCount: number;
+  tid: string | null;
+  roSpecId: number | null;
+  channelIndex: number | null;
+}
+
+export interface ConnectRequest {
+  readerId: string;
+  host: string;
+  port: number;
+}
+
+async function responseError(response: Response): Promise<Error> {
+  try {
+    const body = await response.json() as { detail?: string; error?: string; title?: string };
+    return new Error(body.detail ?? body.error ?? body.title ?? `Request failed (${response.status})`);
+  } catch {
+    return new Error(`Request failed (${response.status} ${response.statusText})`);
+  }
+}
+
+export class RfidApi {
+  constructor(private readonly baseUrl: string) {}
+
+  async readers(): Promise<ReaderSnapshot[]> {
+    const response = await fetch(`${this.baseUrl}/api/readers`);
+    if (!response.ok) throw await responseError(response);
+    return response.json();
+  }
+
+  async connect(request: ConnectRequest): Promise<ReaderSnapshot> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(request.readerId)}/connect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host: request.host, port: request.port }),
+    });
+    if (!response.ok) throw await responseError(response);
+    return response.json();
+  }
+
+  async disconnect(readerId: string): Promise<void> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) throw await responseError(response);
+  }
+
+  async startInventory(readerId: string, roSpecId: number, antennaIds: number[]): Promise<ReaderSnapshot> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1 }),
+    });
+    if (!response.ok) throw await responseError(response);
+    return response.json();
+  }
+
+  async stopInventory(readerId: string, roSpecId: number): Promise<ReaderSnapshot> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/${roSpecId}`, { method: "DELETE" });
+    if (!response.ok) throw await responseError(response);
+    return response.json();
+  }
+
+  async streamTags(readerId: string, signal: AbortSignal, onTag: (tag: TagObservation) => void): Promise<void> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/tags`, { signal });
+    if (!response.ok) throw await responseError(response);
+    if (!response.body) throw new Error("The tag stream returned no response body.");
+
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.trim()) onTag(JSON.parse(line) as TagObservation);
+      }
+    }
+  }
+}

@@ -19,6 +19,9 @@ An early implementation of a vendor-neutral UHF RFID reader service. The core ta
 
 Reader configuration, tag filtering, access operations, and vendor extensions are the next milestones.
 
+The first Tauri 2 desktop frontend is available in `apps/desktop`. It provides reader connection,
+antenna selection, inventory control, live tag aggregation, read-rate statistics, and EPC filtering.
+
 ## Build and test
 
 ```sh
@@ -31,6 +34,17 @@ Run the service:
 ```sh
 dotnet run --project src/Rfid.Service
 ```
+
+Run the desktop frontend in a second terminal:
+
+```sh
+cd apps/desktop
+npm install
+npm run tauri dev
+```
+
+During this milestone the .NET service and desktop shell are started separately. Bundling the service
+as a self-contained Tauri sidecar is planned for the packaging milestone.
 
 Connect a reader:
 
