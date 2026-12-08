@@ -20,7 +20,8 @@ var tests = new (string Name, Action Run)[]
     ("Decodes Impinj GeneralDeviceCapabilities", DecodesImpinjGeneralDeviceCapabilities),
     ("Negotiates and discovers reader capabilities", NegotiatesAndDiscoversCapabilities),
     ("Falls back for LLRP 1.0.1 readers", FallsBackForLegacyReaders),
-    ("Runs inventory and decodes tag reports", RunsInventoryAndDecodesTagReports)
+    ("Runs inventory and decodes tag reports", RunsInventoryAndDecodesTagReports),
+    ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
 };
 
 var failures = new List<string>();
@@ -247,6 +248,29 @@ static void RunsInventoryAndDecodesTagReports()
     {
         session.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
+}
+
+static void StopsActiveInventoryWhenDisposed()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    session.ConnectAsync(new ReaderEndpoint("shutdown-reader")).GetAwaiter().GetResult();
+    session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+    session.StartInventoryAsync(
+        new InventoryPlan(2002, [1]),
+        TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+
+    session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    True(
+        connection.SentMessages.Any(message => message.Type is LlrpMessageType.StopRoSpec),
+        "Disposal did not stop the active ROSpec.");
+    True(
+        connection.SentMessages.Any(message => message.Type is LlrpMessageType.DisableRoSpec),
+        "Disposal did not disable the active ROSpec.");
+    True(
+        connection.SentMessages.Any(message => message.Type is LlrpMessageType.DeleteRoSpec),
+        "Disposal did not delete the active ROSpec.");
 }
 
 static void Equal<T>(T expected, T actual)

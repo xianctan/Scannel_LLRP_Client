@@ -1,3 +1,20 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface BackendStatus {
+  url: string | null;
+  state: "starting" | "running" | "failed" | "stopped";
+  error: string | null;
+}
+
+export async function locateBackend(): Promise<BackendStatus> {
+  if ("__TAURI_INTERNALS__" in window) {
+    return invoke<BackendStatus>("backend_status");
+  }
+
+  // Browser-only development keeps supporting a separately launched service.
+  return { url: "http://127.0.0.1:5099", state: "running", error: null };
+}
+
 export interface ReaderCapabilities {
   manufacturerEnterpriseNumber: number;
   modelNumber: number;
@@ -99,7 +116,12 @@ export class RfidApi {
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
       for (const line of lines) {
-        if (line.trim()) onTag(JSON.parse(line) as TagObservation);
+        if (!line.trim()) continue;
+        const tag = JSON.parse(line) as TagObservation;
+        if (typeof tag.epc !== "string") {
+          throw new Error("The tag stream returned an observation without an EPC.");
+        }
+        onTag(tag);
       }
     }
   }

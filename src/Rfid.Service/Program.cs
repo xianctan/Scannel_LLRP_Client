@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text.Json;
 using Llrp.Protocol;
@@ -23,6 +24,40 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 app.UseCors("DesktopClient");
+var tagStreamJsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+if (int.TryParse(builder.Configuration["parent-pid"], out var parentProcessId))
+{
+    var applicationLifetime = app.Lifetime;
+    _ = Task.Run(async () =>
+    {
+        try
+        {
+            while (!applicationLifetime.ApplicationStopping.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), applicationLifetime.ApplicationStopping);
+                try
+                {
+                    using var parent = Process.GetProcessById(parentProcessId);
+                    if (!parent.HasExited)
+                    {
+                        continue;
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    // The parent no longer exists.
+                }
+
+                applicationLifetime.StopApplication();
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (applicationLifetime.ApplicationStopping.IsCancellationRequested)
+        {
+        }
+    });
+}
 
 app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 
@@ -139,7 +174,9 @@ app.MapGet("/api/readers/{readerId}/tags", async (
     context.Response.Headers.CacheControl = "no-cache";
     await foreach (var observation in session.TagObservations.ReadAllAsync(context.RequestAborted))
     {
-        await context.Response.WriteAsync(JsonSerializer.Serialize(observation), context.RequestAborted);
+        await context.Response.WriteAsync(
+            JsonSerializer.Serialize(observation, tagStreamJsonOptions),
+            context.RequestAborted);
         await context.Response.WriteAsync("\n", context.RequestAborted);
         await context.Response.Body.FlushAsync(context.RequestAborted);
     }

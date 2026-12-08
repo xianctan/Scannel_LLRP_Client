@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RfidApi, type ReaderSnapshot, type TagObservation } from "./api";
+import { locateBackend, RfidApi, type ReaderSnapshot, type TagObservation } from "./api";
 import "./App.css";
 
-const API_URL = "http://127.0.0.1:5099";
 const DEFAULT_ROSPEC_ID = 1001;
 
 interface TagRow extends TagObservation { totalReads: number }
 
 function App() {
-  const api = useMemo(() => new RfidApi(API_URL), []);
+  const [backendUrl, setBackendUrl] = useState<string | null>(null);
+  const api = useMemo(() => backendUrl ? new RfidApi(backendUrl) : null, [backendUrl]);
   const [readerId, setReaderId] = useState("impinj-143129");
   const [host, setHost] = useState("impinj-14-31-29.local");
   const [port, setPort] = useState(5084);
@@ -28,7 +28,18 @@ function App() {
   const inventoryRunning = activeRoSpecId !== undefined;
   const antennaCount = reader?.capabilities?.maximumAntennas ?? 4;
 
+  useEffect(() => {
+    let cancelled = false;
+    void locateBackend().then((status) => {
+      if (cancelled) return;
+      if (status.url) setBackendUrl(status.url);
+      if (status.error) setError(status.error);
+    }).catch(reportError);
+    return () => { cancelled = true; };
+  }, []);
+
   const refresh = useCallback(async () => {
+    if (!api) return;
     try {
       const readers = await api.readers();
       setServiceOnline(true);
@@ -59,6 +70,10 @@ function App() {
   }
 
   function beginTagStream(id: string) {
+    if (!api) {
+      reportError("The local RFID service is still starting.");
+      return;
+    }
     streamController.current?.abort();
     const controller = new AbortController();
     streamController.current = controller;
@@ -83,6 +98,7 @@ function App() {
 
   function connect() {
     void perform(async () => {
+      if (!api) throw new Error("The local RFID service is still starting.");
       const snapshot = await api.connect({ readerId, host, port });
       setReader(snapshot);
       setServiceOnline(true);
@@ -93,6 +109,7 @@ function App() {
 
   function disconnect() {
     void perform(async () => {
+      if (!api) throw new Error("The local RFID service is unavailable.");
       streamController.current?.abort();
       await api.disconnect(readerId);
       setReader(null);
@@ -103,6 +120,7 @@ function App() {
 
   function startInventory() {
     void perform(async () => {
+      if (!api) throw new Error("The local RFID service is unavailable.");
       if (selectedAntennas.length === 0) throw new Error("Select at least one antenna.");
       const snapshot = await api.startInventory(readerId, DEFAULT_ROSPEC_ID, selectedAntennas);
       setReader(snapshot);
@@ -112,6 +130,7 @@ function App() {
 
   function stopInventory() {
     void perform(async () => {
+      if (!api) throw new Error("The local RFID service is unavailable.");
       streamController.current?.abort();
       const snapshot = await api.stopInventory(readerId, activeRoSpecId ?? DEFAULT_ROSPEC_ID);
       setReader(snapshot);
@@ -163,7 +182,7 @@ function App() {
               <label>Reader ID<input value={readerId} onChange={(event) => setReaderId(event.target.value)} /></label>
               <label>Hostname or IP<input value={host} onChange={(event) => setHost(event.target.value)} /></label>
               <label>Port<input type="number" value={port} onChange={(event) => setPort(Number(event.target.value))} /></label>
-              <button className="primary" onClick={connect} disabled={busy || !readerId || !host}>{busy ? "Connecting…" : "Connect reader"}</button>
+              <button className="primary" onClick={connect} disabled={busy || !serviceOnline || !readerId || !host}>{busy ? "Connecting…" : serviceOnline ? "Connect reader" : "Starting service…"}</button>
             </div>
           ) : (
             <div className="reader-details">

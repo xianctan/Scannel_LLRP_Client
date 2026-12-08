@@ -292,6 +292,27 @@ public sealed class LlrpReaderSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        uint[] activeRoSpecs;
+        lock (_activeRoSpecs)
+        {
+            activeRoSpecs = _activeRoSpecs.ToArray();
+        }
+
+        if (State is ReaderConnectionState.Connected)
+        {
+            foreach (var roSpecId in activeRoSpecs)
+            {
+                try
+                {
+                    await StopInventoryAsync(roSpecId, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Continue closing the transport even when a reader no longer accepts commands.
+                }
+            }
+        }
+
         await _lifetime.CancelAsync().ConfigureAwait(false);
         await _connection.DisposeAsync().ConfigureAwait(false);
 

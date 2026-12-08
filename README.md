@@ -15,6 +15,8 @@ An early implementation of a vendor-neutral UHF RFID reader service. The core ta
 - Standards-based ROSpec add/enable/start and stop/disable/delete lifecycle
 - EPC-96 and variable-length EPC tag-report decoding
 - Bounded normalized tag-observation stream
+- Automatic inventory cleanup during application shutdown
+- Self-contained .NET backend bundled as a Tauri sidecar
 - Dependency-free protocol smoke tests
 
 Reader configuration, tag filtering, access operations, and vendor extensions are the next milestones.
@@ -29,13 +31,13 @@ dotnet build LlrpClient.sln
 dotnet run --project tests/Llrp.Protocol.Tests
 ```
 
-Run the service:
+Run the standalone service for API-only development:
 
 ```sh
 dotnet run --project src/Rfid.Service
 ```
 
-Run the desktop frontend in a second terminal:
+Run the desktop application (the backend starts automatically):
 
 ```sh
 cd apps/desktop
@@ -43,8 +45,15 @@ npm install
 npm run tauri dev
 ```
 
-During this milestone the .NET service and desktop shell are started separately. Bundling the service
-as a self-contained Tauri sidecar is planned for the packaging milestone.
+Build the native application bundle for the current platform:
+
+```sh
+cd apps/desktop
+npm run tauri build
+```
+
+The sidecar builder currently supports macOS arm64/x64, Windows x64, and Linux arm64/x64. The desktop
+shell selects a free loopback port, starts the service, monitors its health, and terminates it on exit.
 
 Connect a reader:
 
