@@ -24,6 +24,27 @@ export interface ReaderCapabilities {
   hasUtcClock: boolean;
   gpiCount: number | null;
   gpoCount: number | null;
+  regulatory: ReaderRegulatoryCapabilities | null;
+}
+
+export interface ReaderRegulatoryCapabilities {
+  countryCode: number;
+  communicationsStandard: number;
+  frequencyHopping: boolean;
+  transmitPowerLevels: ReaderTransmitPowerLevel[];
+  frequencyHopTables: ReaderFrequencyHopTable[];
+  fixedFrequenciesKhz: number[];
+}
+
+export interface ReaderTransmitPowerLevel {
+  index: number;
+  centiDbm: number;
+  dbm: number;
+}
+
+export interface ReaderFrequencyHopTable {
+  id: number;
+  frequenciesKhz: number[];
 }
 
 export interface ReaderSnapshot {

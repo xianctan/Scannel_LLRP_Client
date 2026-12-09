@@ -30,6 +30,20 @@ function App() {
   const activeRoSpecId = reader?.activeRoSpecIds[0];
   const inventoryRunning = activeRoSpecId !== undefined;
   const antennaCount = reader?.capabilities?.maximumAntennas ?? profileAntennaCount;
+  const regulatory = reader?.capabilities?.regulatory;
+  const powerLevels = regulatory?.transmitPowerLevels ?? [];
+  const frequenciesKhz = regulatory?.frequencyHopping
+    ? regulatory.frequencyHopTables.flatMap((table) => table.frequenciesKhz)
+    : regulatory?.fixedFrequenciesKhz ?? [];
+  const powerSummary = powerLevels.length === 0
+    ? "Not reported"
+    : `${Math.min(...powerLevels.map((level) => level.dbm)).toFixed(2)}–${Math.max(...powerLevels.map((level) => level.dbm)).toFixed(2)} dBm`;
+  const frequencySummary = frequenciesKhz.length === 0
+    ? "Not reported"
+    : `${(Math.min(...frequenciesKhz) / 1000).toFixed(3)}–${(Math.max(...frequenciesKhz) / 1000).toFixed(3)} MHz`;
+  const channelSummary = regulatory?.frequencyHopping
+    ? `${regulatory.frequencyHopTables.length} hop table${regulatory.frequencyHopTables.length === 1 ? "" : "s"} · ${frequenciesKhz.length} channels`
+    : `${frequenciesKhz.length} fixed channel${frequenciesKhz.length === 1 ? "" : "s"}`;
 
   useEffect(() => {
     const storedProfiles = loadProfiles();
@@ -243,6 +257,21 @@ function App() {
         <section className="workspace-grid">
           <div className="control-card">
             <div className="card-title"><div><p className="section-label">INVENTORY</p><h2>Read control</h2></div><span className={`live-badge ${inventoryRunning ? "active" : ""}`}>{inventoryRunning ? "LIVE" : "IDLE"}</span></div>
+            <div className="rf-capabilities">
+              <div>
+                <span>REGULATORY</span>
+                <strong>{regulatory ? `ISO ${regulatory.countryCode} · standard ${regulatory.communicationsStandard}` : "Not reported"}</strong>
+              </div>
+              <div>
+                <span>TX POWER</span>
+                <strong title={powerLevels.map((level) => `Index ${level.index}: ${level.dbm.toFixed(2)} dBm`).join("\n")}>{powerSummary}</strong>
+              </div>
+              <div>
+                <span>{regulatory?.frequencyHopping ? "FREQUENCY HOPPING" : "FIXED FREQUENCY"}</span>
+                <strong title={channelSummary}>{frequencySummary}</strong>
+                {regulatory && <small>{channelSummary}</small>}
+              </div>
+            </div>
             <div className="antenna-section">
               <p className="field-label">ACTIVE ANTENNAS</p>
               <div className="antenna-grid">
