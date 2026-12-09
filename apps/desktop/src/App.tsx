@@ -23,6 +23,7 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [serviceOnline, setServiceOnline] = useState(false);
   const [readRate, setReadRate] = useState(0);
+  const [transmitPowerIndex, setTransmitPowerIndex] = useState<number | null>(null);
   const readsSinceSample = useRef(0);
   const streamController = useRef<AbortController | null>(null);
 
@@ -143,6 +144,7 @@ function App() {
       if (!api) throw new Error("The local RFID service is still starting.");
       const snapshot = await api.connect({ readerId, host, port });
       setReader(snapshot);
+      setTransmitPowerIndex(null);
       setServiceOnline(true);
       const count = snapshot.capabilities?.maximumAntennas ?? 1;
       setProfileAntennaCount(count);
@@ -170,7 +172,12 @@ function App() {
     void perform(async () => {
       if (!api) throw new Error("The local RFID service is unavailable.");
       if (selectedAntennas.length === 0) throw new Error("Select at least one antenna.");
-      const snapshot = await api.startInventory(readerId, DEFAULT_ROSPEC_ID, selectedAntennas);
+      const snapshot = await api.startInventory(
+        readerId,
+        DEFAULT_ROSPEC_ID,
+        selectedAntennas,
+        transmitPowerIndex,
+      );
       setReader(snapshot);
       persistProfile();
       beginTagStream(readerId);
@@ -264,7 +271,20 @@ function App() {
               </div>
               <div>
                 <span>TX POWER</span>
-                <strong title={powerLevels.map((level) => `Index ${level.index}: ${level.dbm.toFixed(2)} dBm`).join("\n")}>{powerSummary}</strong>
+                {powerLevels.length > 0 ? (
+                  <select
+                    className="power-select"
+                    value={transmitPowerIndex ?? ""}
+                    onChange={(event) => setTransmitPowerIndex(event.target.value === "" ? null : Number(event.target.value))}
+                    disabled={inventoryRunning}
+                    title={powerSummary}
+                  >
+                    <option value="">Reader default</option>
+                    {[...powerLevels].sort((a, b) => a.dbm - b.dbm).map((level) => (
+                      <option key={level.index} value={level.index}>{level.dbm.toFixed(2)} dBm · index {level.index}</option>
+                    ))}
+                  </select>
+                ) : <strong>{powerSummary}</strong>}
               </div>
               <div>
                 <span>{regulatory?.frequencyHopping ? "FREQUENCY HOPPING" : "FIXED FREQUENCY"}</span>

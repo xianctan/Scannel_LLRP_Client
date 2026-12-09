@@ -50,6 +50,7 @@ input:focus,select:focus { border-color:#6ea989; box-shadow:0 0 0 3px #4a8b691a;
 .rf-capabilities span { display:block; margin-bottom:3px; color:#89928d; font:500 8px ui-monospace,"SFMono-Regular",Consolas,monospace; letter-spacing:.12em; }
 .rf-capabilities strong { display:block; overflow:hidden; color:#36473e; font:500 10px ui-monospace,"SFMono-Regular",Consolas,monospace; text-overflow:ellipsis; white-space:nowrap; }
 .rf-capabilities small { display:block; margin-top:3px; color:#87918b; font-size:9px; }
+.power-select { height:30px; margin:0; padding:0 8px; border-radius:6px; font:500 10px ui-monospace,"SFMono-Regular",Consolas,monospace; }
 .live-badge { padding:5px 8px; border-radius:5px; color:#89918c; background:#eef1ee; font:500 9px ui-monospace,"SFMono-Regular",Consolas,monospace; letter-spacing:.12em; }
 .live-badge.active { color:#24724e; background:#e4f3e9; }
 .live-badge.active:before { content:""; display:inline-block; width:5px; height:5px; margin-right:5px; border-radius:50%; background:#39a56e; }

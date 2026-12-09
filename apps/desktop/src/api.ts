@@ -107,11 +107,16 @@ export class RfidApi {
     if (!response.ok && response.status !== 404) throw await responseError(response);
   }
 
-  async startInventory(readerId: string, roSpecId: number, antennaIds: number[]): Promise<ReaderSnapshot> {
+  async startInventory(
+    readerId: string,
+    roSpecId: number,
+    antennaIds: number[],
+    transmitPowerIndex: number | null,
+  ): Promise<ReaderSnapshot> {
     const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1 }),
+      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, transmitPowerIndex }),
     });
     if (!response.ok) throw await responseError(response);
     return response.json();

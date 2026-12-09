@@ -164,7 +164,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
             await ExecuteCommandAsync(
                 LlrpMessageType.AddRoSpec,
                 LlrpMessageType.AddRoSpecResponse,
-                LlrpInventoryMessageBuilder.BuildAddRoSpec(plan),
+                LlrpInventoryMessageBuilder.BuildAddRoSpec(plan, Capabilities),
                 timeout,
                 cancellationToken).ConfigureAwait(false);
             added = true;

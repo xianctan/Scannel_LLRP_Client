@@ -109,7 +109,11 @@ app.MapPost("/api/readers/{readerId}/inventory/start", async (
     try
     {
         var session = registry.GetSession(readerId);
-        var plan = new InventoryPlan(request.RoSpecId, request.AntennaIds, request.ReportEveryTags);
+        var plan = new InventoryPlan(
+            request.RoSpecId,
+            request.AntennaIds,
+            request.ReportEveryTags,
+            request.TransmitPowerIndex);
         await session.StartInventoryAsync(plan, TimeSpan.FromSeconds(5), cancellationToken);
         return Results.Ok(registry.Get(readerId));
     }
@@ -122,6 +126,10 @@ app.MapPost("/api/readers/{readerId}/inventory/start", async (
         return Results.Conflict(new { error = exception.Message });
     }
     catch (ArgumentOutOfRangeException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+    catch (ArgumentException exception)
     {
         return Results.BadRequest(new { error = exception.Message });
     }
@@ -192,7 +200,8 @@ public sealed record ConnectReaderRequest(string Host, int Port = 5084);
 public sealed record StartInventoryRequest(
     uint RoSpecId,
     ushort[]? AntennaIds = null,
-    ushort ReportEveryTags = 1);
+    ushort ReportEveryTags = 1,
+    ushort? TransmitPowerIndex = null);
 
 public sealed class ReaderSessionRegistry : IAsyncDisposable
 {

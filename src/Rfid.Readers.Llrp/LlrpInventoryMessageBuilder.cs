@@ -8,7 +8,9 @@ public static class LlrpInventoryMessageBuilder
 {
     private const byte C1G2ProtocolId = 1;
 
-    public static ReadOnlyMemory<byte> BuildAddRoSpec(InventoryPlan plan)
+    public static ReadOnlyMemory<byte> BuildAddRoSpec(
+        InventoryPlan plan,
+        ReaderCapabilities? capabilities = null)
     {
         Validate(plan);
 
@@ -19,9 +21,11 @@ public static class LlrpInventoryMessageBuilder
             Concat(startTrigger, stopTrigger));
 
         var aiStopTrigger = EncodeTlv((ushort)LlrpParameterType.AiSpecStopTrigger, new byte[5]);
-        var inventoryParameterValue = new byte[3];
+        var antennaConfigurations = BuildAntennaConfigurations(plan, capabilities);
+        var inventoryParameterValue = new byte[3 + antennaConfigurations.Length];
         BinaryPrimitives.WriteUInt16BigEndian(inventoryParameterValue, 1);
         inventoryParameterValue[2] = C1G2ProtocolId;
+        antennaConfigurations.CopyTo(inventoryParameterValue, 3);
         var inventoryParameter = EncodeTlv(
             (ushort)LlrpParameterType.InventoryParameterSpec,
             inventoryParameterValue);
@@ -82,6 +86,68 @@ public static class LlrpInventoryMessageBuilder
         {
             throw new ArgumentOutOfRangeException(nameof(plan), "Too many antenna IDs were supplied.");
         }
+    }
+
+    private static byte[] BuildAntennaConfigurations(
+        InventoryPlan plan,
+        ReaderCapabilities? capabilities)
+    {
+        if (plan.TransmitPowerIndex is null)
+        {
+            return Array.Empty<byte>();
+        }
+
+        var regulatory = capabilities?.Regulatory
+            ?? throw new ArgumentException(
+                "Transmit power cannot be selected because the reader did not report regulatory capabilities.",
+                nameof(capabilities));
+        if (!regulatory.TransmitPowerLevels.Any(level => level.Index == plan.TransmitPowerIndex.Value))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(plan),
+                plan.TransmitPowerIndex,
+                "The selected transmit-power index was not advertised by the reader.");
+        }
+
+        ushort hopTableId;
+        ushort channelIndex;
+        if (regulatory.FrequencyHopping)
+        {
+            var hopTable = regulatory.FrequencyHopTables.FirstOrDefault()
+                ?? throw new ArgumentException(
+                    "The reader reports frequency hopping but did not advertise a hop table.",
+                    nameof(capabilities));
+            hopTableId = hopTable.Id;
+            channelIndex = 0; // Ignored in frequency-hopping regions.
+        }
+        else
+        {
+            if (regulatory.FixedFrequenciesKhz.Count == 0)
+            {
+                throw new ArgumentException(
+                    "The reader did not advertise a fixed-frequency channel.",
+                    nameof(capabilities));
+            }
+
+            hopTableId = 0; // Ignored in fixed-frequency regions.
+            channelIndex = 1;
+        }
+
+        var transmitterValue = new byte[6];
+        BinaryPrimitives.WriteUInt16BigEndian(transmitterValue, hopTableId);
+        BinaryPrimitives.WriteUInt16BigEndian(transmitterValue.AsSpan(2), channelIndex);
+        BinaryPrimitives.WriteUInt16BigEndian(transmitterValue.AsSpan(4), plan.TransmitPowerIndex.Value);
+        var transmitter = EncodeTlv((ushort)LlrpParameterType.RfTransmitter, transmitterValue);
+
+        return Concat(plan.EffectiveAntennaIds.Select(antennaId =>
+        {
+            var antennaValue = new byte[2 + transmitter.Length];
+            BinaryPrimitives.WriteUInt16BigEndian(antennaValue, antennaId);
+            transmitter.CopyTo(antennaValue, 2);
+            return (ReadOnlyMemory<byte>)EncodeTlv(
+                (ushort)LlrpParameterType.AntennaConfiguration,
+                antennaValue);
+        }).ToArray());
     }
 
     private static byte[] EncodeTlv(ushort type, ReadOnlyMemory<byte> value) =>

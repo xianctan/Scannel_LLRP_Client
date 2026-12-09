@@ -23,6 +23,7 @@ var tests = new (string Name, Action Run)[]
     ("Falls back for LLRP 1.0.1 readers", FallsBackForLegacyReaders),
     ("Runs inventory and decodes tag reports", RunsInventoryAndDecodesTagReports),
     ("Encodes an eight-antenna inventory", EncodesEightAntennaInventory),
+    ("Encodes only advertised RF transmitter settings", EncodesAdvertisedRfTransmitterSettings),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
 };
 
@@ -353,6 +354,70 @@ static void EncodesEightAntennaInventory()
             antennas[index],
             BinaryPrimitives.ReadUInt16BigEndian(aiSpec.Value.Span[(2 + index * 2)..]));
     }
+}
+
+static void EncodesAdvertisedRfTransmitterSettings()
+{
+    var capabilities = new ReaderCapabilities(
+        25882,
+        2001052,
+        "test",
+        8,
+        false,
+        true,
+        0,
+        0,
+        new ReaderRegulatoryCapabilities(
+            840,
+            1,
+            true,
+            [new ReaderTransmitPowerLevel(7, 3025)],
+            [new ReaderFrequencyHopTable(3, [902_750, 903_250])],
+            Array.Empty<uint>()));
+    var plan = new InventoryPlan(4004, [1, 8], TransmitPowerIndex: 7);
+    var encoded = LlrpInventoryMessageBuilder.BuildAddRoSpec(plan, capabilities);
+    var roSpec = LlrpTlvParameterCodec.DecodeMany(encoded.Span).Single();
+    var roChildren = LlrpTlvParameterCodec.DecodeMany(roSpec.Value.Span[6..]);
+    var aiSpec = roChildren.Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+    var inventoryOffset = 2 + (2 * 2);
+    var aiChildren = LlrpTlvParameterCodec.DecodeMany(aiSpec.Value.Span[inventoryOffset..]);
+    var inventory = aiChildren.Single(parameter => parameter.Type == (ushort)LlrpParameterType.InventoryParameterSpec);
+    var configurations = LlrpTlvParameterCodec.DecodeMany(inventory.Value.Span[3..]);
+
+    Equal(2, configurations.Count);
+    foreach (var configuration in configurations)
+    {
+        var transmitter = LlrpTlvParameterCodec.DecodeMany(configuration.Value.Span[2..]).Single();
+        Equal((ushort)LlrpParameterType.RfTransmitter, transmitter.Type);
+        Equal((ushort)3, BinaryPrimitives.ReadUInt16BigEndian(transmitter.Value.Span));
+        Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(transmitter.Value.Span[2..]));
+        Equal((ushort)7, BinaryPrimitives.ReadUInt16BigEndian(transmitter.Value.Span[4..]));
+    }
+
+    Throws<ArgumentOutOfRangeException>(() =>
+        LlrpInventoryMessageBuilder.BuildAddRoSpec(
+            plan with { TransmitPowerIndex = 99 },
+            capabilities));
+
+    var fixedCapabilities = capabilities with
+    {
+        Regulatory = capabilities.Regulatory! with
+        {
+            FrequencyHopping = false,
+            FrequencyHopTables = Array.Empty<ReaderFrequencyHopTable>(),
+            FixedFrequenciesKhz = [866_300]
+        }
+    };
+    var fixedEncoded = LlrpInventoryMessageBuilder.BuildAddRoSpec(plan, fixedCapabilities);
+    var fixedRoSpec = LlrpTlvParameterCodec.DecodeMany(fixedEncoded.Span).Single();
+    var fixedAiSpec = LlrpTlvParameterCodec.DecodeMany(fixedRoSpec.Value.Span[6..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+    var fixedInventory = LlrpTlvParameterCodec.DecodeMany(fixedAiSpec.Value.Span[inventoryOffset..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.InventoryParameterSpec);
+    var fixedConfiguration = LlrpTlvParameterCodec.DecodeMany(fixedInventory.Value.Span[3..]).First();
+    var fixedTransmitter = LlrpTlvParameterCodec.DecodeMany(fixedConfiguration.Value.Span[2..]).Single();
+    Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(fixedTransmitter.Value.Span));
+    Equal((ushort)1, BinaryPrimitives.ReadUInt16BigEndian(fixedTransmitter.Value.Span[2..]));
 }
 
 static void Equal<T>(T expected, T actual)
