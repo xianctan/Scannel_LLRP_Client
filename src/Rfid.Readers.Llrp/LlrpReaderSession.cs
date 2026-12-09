@@ -120,7 +120,9 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         if (discoveryResponse.Type is LlrpMessageType.ErrorMessage)
         {
             var error = LlrpMessageBodies.DecodeRequiredStatus(discoveryResponse.Payload.Span);
-            if (error.Code is LlrpStatusCode.UnsupportedVersion)
+            // A reader that only speaks LLRP 1.0.1 either refuses the 1.1 header (UnsupportedVersion) or does not know the
+            // 1.1 negotiation messages (UnsupportedMessage); both mean "use 1.0.1".
+            if (error.Code is LlrpStatusCode.UnsupportedVersion or LlrpStatusCode.UnsupportedMessage)
             {
                 return LlrpVersion.Version1_0_1;
             }
