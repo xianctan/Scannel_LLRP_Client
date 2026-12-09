@@ -55,6 +55,13 @@ export interface ReaderSnapshot {
   protocolVersion: string;
   capabilities: ReaderCapabilities | null;
   activeRoSpecIds: number[];
+  configuredRoSpecs: ReaderRoSpec[];
+}
+
+export interface ReaderRoSpec {
+  id: number;
+  priority: number;
+  state: "Disabled" | "Inactive" | "Active";
 }
 
 export interface TagObservation {

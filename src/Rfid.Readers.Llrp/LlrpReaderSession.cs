@@ -27,6 +27,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
     private readonly SemaphoreSlim _inventoryGate = new(1, 1);
     private readonly HashSet<uint> _activeRoSpecs = [];
     private readonly CancellationTokenSource _lifetime = new();
+    private ReaderRoSpec[] _configuredRoSpecs = [];
     private Task? _receiveLoop;
     private int _nextMessageId;
 
@@ -41,6 +42,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
     public ReaderCapabilities? Capabilities { get; private set; }
     public ChannelReader<LlrpMessage> Notifications => _notifications.Reader;
     public ChannelReader<TagObservation> TagObservations => _tagObservations.Reader;
+    public IReadOnlyList<ReaderRoSpec> ConfiguredRoSpecs => _configuredRoSpecs;
     public IReadOnlyCollection<uint> ActiveRoSpecIds
     {
         get
@@ -85,6 +87,22 @@ public sealed class LlrpReaderSession : IAsyncDisposable
             ProtocolVersion,
             cancellationToken).ConfigureAwait(false);
         Capabilities = LlrpReaderCapabilitiesDecoder.Decode(response);
+        await RefreshConfiguredRoSpecsAsync(timeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ReaderRoSpec>> RefreshConfiguredRoSpecsAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await RequestAsync(
+            LlrpMessageType.GetRoSpecs,
+            LlrpMessageType.GetRoSpecsResponse,
+            ReadOnlyMemory<byte>.Empty,
+            timeout,
+            ProtocolVersion,
+            cancellationToken).ConfigureAwait(false);
+        _configuredRoSpecs = LlrpRoSpecDecoder.Decode(response).ToArray();
+        return _configuredRoSpecs;
     }
 
     public async Task<LlrpVersion> NegotiateProtocolVersionAsync(

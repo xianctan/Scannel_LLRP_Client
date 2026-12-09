@@ -19,6 +19,7 @@ var tests = new (string Name, Action Run)[]
     ("Connects TCP transport through hostname resolution", ConnectsTcpTransportThroughHostnameResolution),
     ("Decodes Impinj GeneralDeviceCapabilities", DecodesImpinjGeneralDeviceCapabilities),
     ("Decodes regulatory RF capabilities", DecodesRegulatoryRfCapabilities),
+    ("Decodes configured ROSpecs", DecodesConfiguredRoSpecs),
     ("Negotiates and discovers reader capabilities", NegotiatesAndDiscoversCapabilities),
     ("Falls back for LLRP 1.0.1 readers", FallsBackForLegacyReaders),
     ("Runs inventory and decodes tag reports", RunsInventoryAndDecodesTagReports),
@@ -211,6 +212,32 @@ static void DecodesRegulatoryRfCapabilities()
     Equal(30.25, capabilities.Regulatory.TransmitPowerLevels[0].Dbm);
     Equal((byte)3, capabilities.Regulatory.FrequencyHopTables[0].Id);
     Equal((uint)903_250, capabilities.Regulatory.FrequencyHopTables[0].FrequenciesKhz[1]);
+}
+
+static void DecodesConfiguredRoSpecs()
+{
+    var status = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.LlrpStatus,
+        new byte[] { 0, 0, 0, 0 }));
+    var roSpecValue = new byte[6];
+    BinaryPrimitives.WriteUInt32BigEndian(roSpecValue, 42);
+    roSpecValue[4] = 3;
+    roSpecValue[5] = 1;
+    var roSpec = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.RoSpec,
+        roSpecValue));
+    var payload = status.Concat(roSpec).ToArray();
+
+    var configured = LlrpRoSpecDecoder.Decode(new LlrpMessage(
+        LlrpVersion.Version1_1,
+        LlrpMessageType.GetRoSpecsResponse,
+        1,
+        payload));
+
+    Equal(1, configured.Count);
+    Equal((uint)42, configured[0].Id);
+    Equal((byte)3, configured[0].Priority);
+    Equal("Inactive", configured[0].State);
 }
 
 static void NegotiatesAndDiscoversCapabilities()
@@ -494,6 +521,11 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
                 LlrpMessageType.GetReaderCapabilitiesResponse,
                 message.MessageId,
                 BuildCapabilitiesResponse()),
+            LlrpMessageType.GetRoSpecs => new LlrpMessage(
+                message.Version,
+                LlrpMessageType.GetRoSpecsResponse,
+                message.MessageId,
+                BuildSuccessStatus()),
             LlrpMessageType.AddRoSpec => BuildSuccessResponse(message, LlrpMessageType.AddRoSpecResponse),
             LlrpMessageType.EnableRoSpec => BuildSuccessResponse(message, LlrpMessageType.EnableRoSpecResponse),
             LlrpMessageType.StartRoSpec => BuildSuccessResponse(message, LlrpMessageType.StartRoSpecResponse),

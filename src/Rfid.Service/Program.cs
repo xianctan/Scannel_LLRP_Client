@@ -310,7 +310,8 @@ public sealed class ReaderSessionRegistry : IAsyncDisposable
             session.State.ToString(),
             session.ProtocolVersion.ToString(),
             session.Capabilities,
-            session.ActiveRoSpecIds);
+            session.ActiveRoSpecIds,
+            session.ConfiguredRoSpecs);
 }
 
 public sealed record ReaderSnapshot(
@@ -320,5 +321,6 @@ public sealed record ReaderSnapshot(
     string State,
     string ProtocolVersion,
     ReaderCapabilities? Capabilities,
-    IReadOnlyCollection<uint> ActiveRoSpecIds);
+    IReadOnlyCollection<uint> ActiveRoSpecIds,
+    IReadOnlyList<ReaderRoSpec> ConfiguredRoSpecs);
 

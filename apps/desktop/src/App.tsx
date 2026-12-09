@@ -264,6 +264,13 @@ function App() {
         <section className="workspace-grid">
           <div className="control-card">
             <div className="card-title"><div><p className="section-label">INVENTORY</p><h2>Read control</h2></div><span className={`live-badge ${inventoryRunning ? "active" : ""}`}>{inventoryRunning ? "LIVE" : "IDLE"}</span></div>
+            {connected && reader.configuredRoSpecs.length > 0 && (
+              <div className="rospec-notice">
+                <span>READER ROSPECS</span>
+                <strong>{reader.configuredRoSpecs.map((roSpec) => `#${roSpec.id} ${roSpec.state}`).join(" · ")}</strong>
+                <small>Read-only inspection · existing ROSpecs are never removed automatically</small>
+              </div>
+            )}
             <div className="rf-capabilities">
               <div>
                 <span>REGULATORY</span>
