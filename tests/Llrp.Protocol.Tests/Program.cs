@@ -18,6 +18,7 @@ var tests = new (string Name, Action Run)[]
     ("Uses the standard LLRP 2.0 header value", UsesCorrectVersionTwoHeaderValue),
     ("Connects TCP transport through hostname resolution", ConnectsTcpTransportThroughHostnameResolution),
     ("Decodes Impinj GeneralDeviceCapabilities", DecodesImpinjGeneralDeviceCapabilities),
+    ("Decodes regulatory RF capabilities", DecodesRegulatoryRfCapabilities),
     ("Negotiates and discovers reader capabilities", NegotiatesAndDiscoversCapabilities),
     ("Falls back for LLRP 1.0.1 readers", FallsBackForLegacyReaders),
     ("Runs inventory and decodes tag reports", RunsInventoryAndDecodesTagReports),
@@ -146,6 +147,69 @@ static void DecodesImpinjGeneralDeviceCapabilities()
     Equal("8.2.2+git.0c67d7da-build.2917", capabilities.FirmwareVersion);
     True(!capabilities.CanSetAntennaProperties, "Unexpected antenna-properties capability.");
     True(capabilities.HasUtcClock, "Expected UTC clock capability.");
+}
+
+static void DecodesRegulatoryRfCapabilities()
+{
+    var status = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.LlrpStatus,
+        new byte[] { 0, 0, 0, 0 }));
+    var generalValue = new byte[14];
+    BinaryPrimitives.WriteUInt16BigEndian(generalValue, 8);
+    var general = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.GeneralDeviceCapabilities,
+        generalValue));
+
+    var powerValue = new byte[4];
+    BinaryPrimitives.WriteUInt16BigEndian(powerValue, 7);
+    BinaryPrimitives.WriteInt16BigEndian(powerValue.AsSpan(2), 3025);
+    var power = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.TransmitPowerLevelTableEntry,
+        powerValue));
+    var hopValue = new byte[12];
+    hopValue[0] = 3;
+    BinaryPrimitives.WriteUInt16BigEndian(hopValue.AsSpan(2), 2);
+    BinaryPrimitives.WriteUInt32BigEndian(hopValue.AsSpan(4), 902_750);
+    BinaryPrimitives.WriteUInt32BigEndian(hopValue.AsSpan(8), 903_250);
+    var hop = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.FrequencyHopTable,
+        hopValue));
+    var frequencyValue = new byte[1 + hop.Length];
+    frequencyValue[0] = 0x80;
+    hop.CopyTo(frequencyValue, 1);
+    var frequency = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.FrequencyInformation,
+        frequencyValue));
+    var uhfValue = new byte[power.Length + frequency.Length];
+    power.CopyTo(uhfValue, 0);
+    frequency.CopyTo(uhfValue, power.Length);
+    var uhf = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.UhfBandCapabilities,
+        uhfValue));
+    var regulatoryValue = new byte[4 + uhf.Length];
+    BinaryPrimitives.WriteUInt16BigEndian(regulatoryValue, 840);
+    BinaryPrimitives.WriteUInt16BigEndian(regulatoryValue.AsSpan(2), 1);
+    uhf.CopyTo(regulatoryValue, 4);
+    var regulatory = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.RegulatoryCapabilities,
+        regulatoryValue));
+    var payload = status.Concat(general).Concat(regulatory).ToArray();
+
+    var capabilities = LlrpReaderCapabilitiesDecoder.Decode(new LlrpMessage(
+        LlrpVersion.Version1_1,
+        LlrpMessageType.GetReaderCapabilitiesResponse,
+        1,
+        payload));
+
+    True(capabilities.Regulatory is not null, "Regulatory capabilities were not populated.");
+    Equal((ushort)840, capabilities.Regulatory!.CountryCode);
+    True(capabilities.Regulatory.FrequencyHopping, "Expected a frequency-hopping reader.");
+    Equal(1, capabilities.Regulatory.TransmitPowerLevels.Count);
+    Equal((ushort)7, capabilities.Regulatory.TransmitPowerLevels[0].Index);
+    Equal((short)3025, capabilities.Regulatory.TransmitPowerLevels[0].CentiDbm);
+    Equal(30.25, capabilities.Regulatory.TransmitPowerLevels[0].Dbm);
+    Equal((byte)3, capabilities.Regulatory.FrequencyHopTables[0].Id);
+    Equal((uint)903_250, capabilities.Regulatory.FrequencyHopTables[0].FrequenciesKhz[1]);
 }
 
 static void NegotiatesAndDiscoversCapabilities()

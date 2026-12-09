@@ -30,7 +30,13 @@ public static class LlrpReaderCapabilitiesDecoder
             parameter.Type == (ushort)LlrpParameterType.GeneralDeviceCapabilities)
             ?? throw new LlrpProtocolException("Reader did not return GeneralDeviceCapabilities.");
 
-        return DecodeGeneralDeviceCapabilities(general);
+        var capabilities = DecodeGeneralDeviceCapabilities(general);
+        var regulatory = parameters.FirstOrDefault(parameter =>
+            parameter.Type == (ushort)LlrpParameterType.RegulatoryCapabilities);
+
+        return regulatory is null
+            ? capabilities
+            : capabilities with { Regulatory = DecodeRegulatoryCapabilities(regulatory) };
     }
 
     private static ReaderCapabilities DecodeGeneralDeviceCapabilities(LlrpTlvParameter parameter)
@@ -82,5 +88,129 @@ public static class LlrpReaderCapabilitiesDecoder
             (flags & 0x40) != 0,
             gpiCount,
             gpoCount);
+    }
+
+    private static ReaderRegulatoryCapabilities DecodeRegulatoryCapabilities(LlrpTlvParameter parameter)
+    {
+        var value = parameter.Value.Span;
+        if (value.Length < 4)
+        {
+            throw new LlrpProtocolException("RegulatoryCapabilities is shorter than its fixed fields.");
+        }
+
+        var countryCode = BinaryPrimitives.ReadUInt16BigEndian(value);
+        var communicationsStandard = BinaryPrimitives.ReadUInt16BigEndian(value[2..]);
+        var parameters = LlrpTlvParameterCodec.DecodeMany(value[4..]);
+        var uhf = parameters.FirstOrDefault(candidate =>
+            candidate.Type == (ushort)LlrpParameterType.UhfBandCapabilities);
+
+        if (uhf is null)
+        {
+            return new ReaderRegulatoryCapabilities(
+                countryCode,
+                communicationsStandard,
+                false,
+                Array.Empty<ReaderTransmitPowerLevel>(),
+                Array.Empty<ReaderFrequencyHopTable>(),
+                Array.Empty<uint>());
+        }
+
+        var uhfParameters = LlrpTlvParameterCodec.DecodeMany(uhf.Value.Span);
+        var powerLevels = uhfParameters
+            .Where(candidate => candidate.Type == (ushort)LlrpParameterType.TransmitPowerLevelTableEntry)
+            .Select(DecodeTransmitPowerLevel)
+            .ToArray();
+        var frequencyInformation = uhfParameters.FirstOrDefault(candidate =>
+            candidate.Type == (ushort)LlrpParameterType.FrequencyInformation);
+
+        var frequencyHopping = false;
+        IReadOnlyList<ReaderFrequencyHopTable> hopTables = Array.Empty<ReaderFrequencyHopTable>();
+        IReadOnlyList<uint> fixedFrequencies = Array.Empty<uint>();
+        if (frequencyInformation is not null)
+        {
+            (frequencyHopping, hopTables, fixedFrequencies) = DecodeFrequencyInformation(frequencyInformation);
+        }
+
+        return new ReaderRegulatoryCapabilities(
+            countryCode,
+            communicationsStandard,
+            frequencyHopping,
+            powerLevels,
+            hopTables,
+            fixedFrequencies);
+    }
+
+    private static ReaderTransmitPowerLevel DecodeTransmitPowerLevel(LlrpTlvParameter parameter)
+    {
+        if (parameter.Value.Length != 4)
+        {
+            throw new LlrpProtocolException("TransmitPowerLevelTableEntry must contain an index and power value.");
+        }
+
+        var value = parameter.Value.Span;
+        return new ReaderTransmitPowerLevel(
+            BinaryPrimitives.ReadUInt16BigEndian(value),
+            BinaryPrimitives.ReadInt16BigEndian(value[2..]));
+    }
+
+    private static (bool Hopping, IReadOnlyList<ReaderFrequencyHopTable> HopTables, IReadOnlyList<uint> FixedFrequencies)
+        DecodeFrequencyInformation(LlrpTlvParameter parameter)
+    {
+        var value = parameter.Value.Span;
+        if (value.Length < 1)
+        {
+            throw new LlrpProtocolException("FrequencyInformation is missing its hopping flag.");
+        }
+
+        var hopping = (value[0] & 0x80) != 0;
+        var nested = LlrpTlvParameterCodec.DecodeMany(value[1..]);
+        var hopTables = nested
+            .Where(candidate => candidate.Type == (ushort)LlrpParameterType.FrequencyHopTable)
+            .Select(DecodeFrequencyHopTable)
+            .ToArray();
+        var fixedTable = nested.FirstOrDefault(candidate =>
+            candidate.Type == (ushort)LlrpParameterType.FixedFrequencyTable);
+        var fixedFrequencies = fixedTable is null
+            ? Array.Empty<uint>()
+            : DecodeFrequencyList(fixedTable.Value.Span, 0, "FixedFrequencyTable");
+
+        return (hopping, hopTables, fixedFrequencies);
+    }
+
+    private static ReaderFrequencyHopTable DecodeFrequencyHopTable(LlrpTlvParameter parameter)
+    {
+        var value = parameter.Value.Span;
+        if (value.Length < 4)
+        {
+            throw new LlrpProtocolException("FrequencyHopTable is shorter than its fixed fields.");
+        }
+
+        return new ReaderFrequencyHopTable(
+            value[0],
+            DecodeFrequencyList(value, 2, "FrequencyHopTable"));
+    }
+
+    private static uint[] DecodeFrequencyList(ReadOnlySpan<byte> value, int countOffset, string parameterName)
+    {
+        if (value.Length < countOffset + 2)
+        {
+            throw new LlrpProtocolException($"{parameterName} is missing its frequency count.");
+        }
+
+        var count = BinaryPrimitives.ReadUInt16BigEndian(value[countOffset..]);
+        var listOffset = countOffset + 2;
+        if (value.Length != listOffset + (count * sizeof(uint)))
+        {
+            throw new LlrpProtocolException(
+                $"{parameterName} declares {count} frequencies but has an invalid value length of {value.Length}.");
+        }
+
+        var frequencies = new uint[count];
+        for (var index = 0; index < count; index++)
+        {
+            frequencies[index] = BinaryPrimitives.ReadUInt32BigEndian(value[(listOffset + index * sizeof(uint))..]);
+        }
+
+        return frequencies;
     }
 }
