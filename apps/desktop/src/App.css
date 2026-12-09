@@ -63,6 +63,9 @@ input:focus,select:focus { border-color:#6ea989; box-shadow:0 0 0 3px #4a8b691a;
 .antenna-grid button { height:64px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:2px; border:1px solid #dce2dd; border-radius:9px; background:#f7f9f6; color:#89938d; font:600 10px ui-monospace,"SFMono-Regular",Consolas,monospace; }
 .antenna-grid button.selected { color:#226b4b; border-color:#85b79d; background:#edf7f0; box-shadow:inset 0 0 0 1px #36805814; }
 .antenna-wave { font-size:20px; line-height:19px; }
+.antenna-power-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; margin-top:11px; }
+.antenna-power-list label { display:grid; grid-template-columns:24px minmax(0,1fr); align-items:center; gap:4px; color:#637069; font:600 9px ui-monospace,"SFMono-Regular",Consolas,monospace; }
+.antenna-power-list select { min-width:0; height:30px; margin:0; padding:0 5px; border-radius:6px; font-size:9px; }
 .start-button,.stop-button { width:100%; height:48px; border:0; border-radius:9px; color:white; font-weight:700; font-size:13px; }
 .start-button { background:var(--green); box-shadow:0 8px 18px #2e7d5a33; }
 .start-button:hover { background:#185e42; }

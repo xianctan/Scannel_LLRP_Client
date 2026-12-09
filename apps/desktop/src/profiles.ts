@@ -7,6 +7,7 @@ export interface ReaderProfile {
   port: number;
   antennaCount: number;
   selectedAntennas: number[];
+  antennaPowerIndices?: Record<string, number | null>;
 }
 
 export function loadProfiles(): ReaderProfile[] {

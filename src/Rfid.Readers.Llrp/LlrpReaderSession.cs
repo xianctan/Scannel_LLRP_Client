@@ -169,6 +169,11 @@ public sealed class LlrpReaderSession : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(plan), "The inventory plan contains an unsupported antenna ID.");
         }
 
+        if (plan.AntennaPowerSettings?.Any(setting => setting.AntennaId > Capabilities.MaximumAntennas) == true)
+        {
+            throw new ArgumentOutOfRangeException(nameof(plan), "A power setting contains an unsupported antenna ID.");
+        }
+
         await _inventoryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         var added = false;
         try

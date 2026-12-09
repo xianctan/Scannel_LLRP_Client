@@ -23,7 +23,7 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [serviceOnline, setServiceOnline] = useState(false);
   const [readRate, setReadRate] = useState(0);
-  const [transmitPowerIndex, setTransmitPowerIndex] = useState<number | null>(null);
+  const [antennaPowerIndices, setAntennaPowerIndices] = useState<Record<number, number | null>>({});
   const readsSinceSample = useRef(0);
   const streamController = useRef<AbortController | null>(null);
 
@@ -45,6 +45,12 @@ function App() {
   const channelSummary = regulatory?.frequencyHopping
     ? `${regulatory.frequencyHopTables.length} hop table${regulatory.frequencyHopTables.length === 1 ? "" : "s"} · ${frequenciesKhz.length} channels`
     : `${frequenciesKhz.length} fixed channel${frequenciesKhz.length === 1 ? "" : "s"}`;
+  const selectedPowerValues = selectedAntennas.map((antenna) => antennaPowerIndices[antenna] ?? null);
+  const sharedPowerValue = selectedPowerValues.length === 0
+    ? ""
+    : selectedPowerValues.every((value) => value === selectedPowerValues[0])
+      ? selectedPowerValues[0] ?? ""
+      : "mixed";
 
   useEffect(() => {
     const storedProfiles = loadProfiles();
@@ -100,15 +106,21 @@ function App() {
     setPort(profile.port);
     setProfileAntennaCount(profile.antennaCount);
     setSelectedAntennas(profile.selectedAntennas);
+    setAntennaPowerIndices(profile.antennaPowerIndices ?? {});
   }
 
-  function persistProfile(count = antennaCount, antennas = selectedAntennas) {
+  function persistProfile(
+    count = antennaCount,
+    antennas = selectedAntennas,
+    powerIndices = antennaPowerIndices,
+  ) {
     setProfiles(saveProfile({
       readerId,
       host,
       port,
       antennaCount: count,
       selectedAntennas: antennas,
+      antennaPowerIndices: powerIndices,
     }));
   }
 
@@ -144,7 +156,6 @@ function App() {
       if (!api) throw new Error("The local RFID service is still starting.");
       const snapshot = await api.connect({ readerId, host, port });
       setReader(snapshot);
-      setTransmitPowerIndex(null);
       setServiceOnline(true);
       const count = snapshot.capabilities?.maximumAntennas ?? 1;
       setProfileAntennaCount(count);
@@ -152,8 +163,16 @@ function App() {
       const antennas = validSelection.length > 0
         ? validSelection
         : Array.from({ length: count }, (_, index) => index + 1);
+      const advertisedIndices = new Set(
+        snapshot.capabilities?.regulatory?.transmitPowerLevels.map((level) => level.index) ?? [],
+      );
+      const validPowerIndices = Object.fromEntries(
+        Object.entries(antennaPowerIndices).filter(([antenna, index]) =>
+          Number(antenna) <= count && (index === null || advertisedIndices.has(index))),
+      );
       setSelectedAntennas(antennas);
-      persistProfile(count, antennas);
+      setAntennaPowerIndices(validPowerIndices);
+      persistProfile(count, antennas, validPowerIndices);
     });
   }
 
@@ -176,7 +195,12 @@ function App() {
         readerId,
         DEFAULT_ROSPEC_ID,
         selectedAntennas,
-        transmitPowerIndex,
+        selectedAntennas
+          .filter((antenna) => antennaPowerIndices[antenna] !== null && antennaPowerIndices[antenna] !== undefined)
+          .map((antenna) => ({
+            antennaId: antenna,
+            transmitPowerIndex: antennaPowerIndices[antenna]!,
+          })),
       );
       setReader(snapshot);
       persistProfile();
@@ -203,6 +227,17 @@ function App() {
   function setAntennaLayout(count: number) {
     setProfileAntennaCount(count);
     setSelectedAntennas(Array.from({ length: count }, (_, index) => index + 1));
+  }
+
+  function setPowerForSelected(index: number | null) {
+    setAntennaPowerIndices((current) => ({
+      ...current,
+      ...Object.fromEntries(selectedAntennas.map((antenna) => [antenna, index])),
+    }));
+  }
+
+  function setAntennaPower(antenna: number, index: number | null) {
+    setAntennaPowerIndices((current) => ({ ...current, [antenna]: index }));
   }
 
   const visibleTags = [...tags.values()]
@@ -281,11 +316,12 @@ function App() {
                 {powerLevels.length > 0 ? (
                   <select
                     className="power-select"
-                    value={transmitPowerIndex ?? ""}
-                    onChange={(event) => setTransmitPowerIndex(event.target.value === "" ? null : Number(event.target.value))}
+                    value={sharedPowerValue}
+                    onChange={(event) => setPowerForSelected(event.target.value === "" ? null : Number(event.target.value))}
                     disabled={inventoryRunning}
                     title={powerSummary}
                   >
+                    {sharedPowerValue === "mixed" && <option value="mixed" disabled>Mixed per antenna</option>}
                     <option value="">Reader default</option>
                     {[...powerLevels].sort((a, b) => a.dbm - b.dbm).map((level) => (
                       <option key={level.index} value={level.index}>{level.dbm.toFixed(2)} dBm · index {level.index}</option>
@@ -308,6 +344,25 @@ function App() {
                   </button>
                 ))}
               </div>
+              {powerLevels.length > 0 && selectedAntennas.length > 0 && (
+                <div className="antenna-power-list">
+                  {selectedAntennas.map((antenna) => (
+                    <label key={antenna}>
+                      <span>A{antenna}</span>
+                      <select
+                        value={antennaPowerIndices[antenna] ?? ""}
+                        onChange={(event) => setAntennaPower(antenna, event.target.value === "" ? null : Number(event.target.value))}
+                        disabled={inventoryRunning}
+                      >
+                        <option value="">Default</option>
+                        {[...powerLevels].sort((a, b) => a.dbm - b.dbm).map((level) => (
+                          <option key={level.index} value={level.index}>{level.dbm.toFixed(2)} dBm</option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
             <button className={inventoryRunning ? "stop-button" : "start-button"} onClick={inventoryRunning ? stopInventory : startInventory} disabled={!connected || busy}>
               <span>{inventoryRunning ? "■" : "▶"}</span>{inventoryRunning ? "Stop inventory" : "Start inventory"}

@@ -92,23 +92,38 @@ public static class LlrpInventoryMessageBuilder
         InventoryPlan plan,
         ReaderCapabilities? capabilities)
     {
-        if (plan.TransmitPowerIndex is null)
+        var perAntenna = plan.AntennaPowerSettings ?? [];
+        if (plan.TransmitPowerIndex is not null && perAntenna.Count > 0)
+        {
+            throw new ArgumentException(
+                "Use either a shared transmit power or per-antenna power settings, not both.",
+                nameof(plan));
+        }
+
+        if (plan.TransmitPowerIndex is null && perAntenna.Count == 0)
         {
             return Array.Empty<byte>();
+        }
+
+        if (perAntenna.GroupBy(setting => setting.AntennaId).Any(group => group.Count() > 1))
+        {
+            throw new ArgumentException("Per-antenna power settings contain a duplicate antenna ID.", nameof(plan));
+        }
+
+        var selectedAntennas = plan.EffectiveAntennaIds;
+        if (perAntenna.Any(setting =>
+            setting.AntennaId == 0 ||
+            (!selectedAntennas.Contains((ushort)0) && !selectedAntennas.Contains(setting.AntennaId))))
+        {
+            throw new ArgumentException(
+                "Per-antenna power settings may reference only selected, non-zero antenna IDs.",
+                nameof(plan));
         }
 
         var regulatory = capabilities?.Regulatory
             ?? throw new ArgumentException(
                 "Transmit power cannot be selected because the reader did not report regulatory capabilities.",
                 nameof(capabilities));
-        if (!regulatory.TransmitPowerLevels.Any(level => level.Index == plan.TransmitPowerIndex.Value))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(plan),
-                plan.TransmitPowerIndex,
-                "The selected transmit-power index was not advertised by the reader.");
-        }
-
         ushort hopTableId;
         ushort channelIndex;
         if (regulatory.FrequencyHopping)
@@ -133,16 +148,28 @@ public static class LlrpInventoryMessageBuilder
             channelIndex = 1;
         }
 
-        var transmitterValue = new byte[6];
-        BinaryPrimitives.WriteUInt16BigEndian(transmitterValue, hopTableId);
-        BinaryPrimitives.WriteUInt16BigEndian(transmitterValue.AsSpan(2), channelIndex);
-        BinaryPrimitives.WriteUInt16BigEndian(transmitterValue.AsSpan(4), plan.TransmitPowerIndex.Value);
-        var transmitter = EncodeTlv((ushort)LlrpParameterType.RfTransmitter, transmitterValue);
-
-        return Concat(plan.EffectiveAntennaIds.Select(antennaId =>
+        var settings = plan.TransmitPowerIndex is not null
+            ? selectedAntennas.Select(antennaId =>
+                new InventoryAntennaPowerSetting(antennaId, plan.TransmitPowerIndex.Value))
+            : perAntenna;
+        return Concat(settings.Select(setting =>
         {
+            if (!regulatory.TransmitPowerLevels.Any(level => level.Index == setting.TransmitPowerIndex))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(plan),
+                    setting.TransmitPowerIndex,
+                    $"Transmit-power index {setting.TransmitPowerIndex} for antenna {setting.AntennaId} " +
+                    "was not advertised by the reader.");
+            }
+
+            var transmitterValue = new byte[6];
+            BinaryPrimitives.WriteUInt16BigEndian(transmitterValue, hopTableId);
+            BinaryPrimitives.WriteUInt16BigEndian(transmitterValue.AsSpan(2), channelIndex);
+            BinaryPrimitives.WriteUInt16BigEndian(transmitterValue.AsSpan(4), setting.TransmitPowerIndex);
+            var transmitter = EncodeTlv((ushort)LlrpParameterType.RfTransmitter, transmitterValue);
             var antennaValue = new byte[2 + transmitter.Length];
-            BinaryPrimitives.WriteUInt16BigEndian(antennaValue, antennaId);
+            BinaryPrimitives.WriteUInt16BigEndian(antennaValue, setting.AntennaId);
             transmitter.CopyTo(antennaValue, 2);
             return (ReadOnlyMemory<byte>)EncodeTlv(
                 (ushort)LlrpParameterType.AntennaConfiguration,

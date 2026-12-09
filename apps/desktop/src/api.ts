@@ -81,6 +81,11 @@ export interface ConnectRequest {
   port: number;
 }
 
+export interface AntennaPowerSetting {
+  antennaId: number;
+  transmitPowerIndex: number;
+}
+
 async function responseError(response: Response): Promise<Error> {
   try {
     const body = await response.json() as { detail?: string; error?: string; title?: string };
@@ -118,12 +123,12 @@ export class RfidApi {
     readerId: string,
     roSpecId: number,
     antennaIds: number[],
-    transmitPowerIndex: number | null,
+    antennaPowerSettings: AntennaPowerSetting[],
   ): Promise<ReaderSnapshot> {
     const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, transmitPowerIndex }),
+      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings }),
     });
     if (!response.ok) throw await responseError(response);
     return response.json();
