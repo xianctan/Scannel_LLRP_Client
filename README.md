@@ -22,7 +22,8 @@ An early implementation of a vendor-neutral UHF RFID reader service. The core ta
 Reader configuration, tag filtering, access operations, and vendor extensions are the next milestones.
 
 The first Tauri 2 desktop frontend is available in `apps/desktop`. It provides reader connection,
-antenna selection, inventory control, live tag aggregation, read-rate statistics, and EPC filtering.
+4/8-port antenna profiles, inventory control, live tag aggregation, read-rate statistics, and EPC
+filtering. Reader profiles are retained locally.
 
 ## Build and test
 

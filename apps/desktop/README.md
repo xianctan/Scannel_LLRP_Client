@@ -2,6 +2,9 @@
 
 Tauri 2 and React/TypeScript operator interface for the cross-platform LLRP client.
 
+Reader profiles retain the endpoint, 4/8-port layout, and selected antennas. When connected, the reader's
+advertised maximum antenna count remains the authoritative limit.
+
 ## Development
 
 Install dependencies and start the desktop shell:

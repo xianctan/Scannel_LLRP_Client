@@ -121,6 +121,10 @@ app.MapPost("/api/readers/{readerId}/inventory/start", async (
     {
         return Results.Conflict(new { error = exception.Message });
     }
+    catch (ArgumentOutOfRangeException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
     catch (LlrpProtocolException exception)
     {
         return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);

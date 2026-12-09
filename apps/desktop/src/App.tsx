@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { locateBackend, RfidApi, type ReaderSnapshot, type TagObservation } from "./api";
+import { lastProfile, loadProfiles, saveProfile, type ReaderProfile } from "./profiles";
 import "./App.css";
 
 const DEFAULT_ROSPEC_ID = 1001;
@@ -12,6 +13,8 @@ function App() {
   const [readerId, setReaderId] = useState("impinj-143129");
   const [host, setHost] = useState("impinj-14-31-29.local");
   const [port, setPort] = useState(5084);
+  const [profileAntennaCount, setProfileAntennaCount] = useState(4);
+  const [profiles, setProfiles] = useState<ReaderProfile[]>([]);
   const [reader, setReader] = useState<ReaderSnapshot | null>(null);
   const [selectedAntennas, setSelectedAntennas] = useState<number[]>([1, 2, 3, 4]);
   const [tags, setTags] = useState<Map<string, TagRow>>(new Map());
@@ -26,7 +29,14 @@ function App() {
   const connected = reader?.state === "Connected";
   const activeRoSpecId = reader?.activeRoSpecIds[0];
   const inventoryRunning = activeRoSpecId !== undefined;
-  const antennaCount = reader?.capabilities?.maximumAntennas ?? 4;
+  const antennaCount = reader?.capabilities?.maximumAntennas ?? profileAntennaCount;
+
+  useEffect(() => {
+    const storedProfiles = loadProfiles();
+    setProfiles(storedProfiles);
+    const stored = lastProfile(storedProfiles);
+    if (stored) applyProfile(stored);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -69,6 +79,24 @@ function App() {
     setError(value instanceof Error ? value.message : String(value));
   }
 
+  function applyProfile(profile: ReaderProfile) {
+    setReaderId(profile.readerId);
+    setHost(profile.host);
+    setPort(profile.port);
+    setProfileAntennaCount(profile.antennaCount);
+    setSelectedAntennas(profile.selectedAntennas);
+  }
+
+  function persistProfile(count = antennaCount, antennas = selectedAntennas) {
+    setProfiles(saveProfile({
+      readerId,
+      host,
+      port,
+      antennaCount: count,
+      selectedAntennas: antennas,
+    }));
+  }
+
   function beginTagStream(id: string) {
     if (!api) {
       reportError("The local RFID service is still starting.");
@@ -103,7 +131,13 @@ function App() {
       setReader(snapshot);
       setServiceOnline(true);
       const count = snapshot.capabilities?.maximumAntennas ?? 1;
-      setSelectedAntennas(Array.from({ length: count }, (_, index) => index + 1));
+      setProfileAntennaCount(count);
+      const validSelection = selectedAntennas.filter((antenna) => antenna <= count);
+      const antennas = validSelection.length > 0
+        ? validSelection
+        : Array.from({ length: count }, (_, index) => index + 1);
+      setSelectedAntennas(antennas);
+      persistProfile(count, antennas);
     });
   }
 
@@ -124,6 +158,7 @@ function App() {
       if (selectedAntennas.length === 0) throw new Error("Select at least one antenna.");
       const snapshot = await api.startInventory(readerId, DEFAULT_ROSPEC_ID, selectedAntennas);
       setReader(snapshot);
+      persistProfile();
       beginTagStream(readerId);
     });
   }
@@ -142,6 +177,11 @@ function App() {
     setSelectedAntennas((current) => current.includes(id)
       ? current.filter((value) => value !== id)
       : [...current, id].sort());
+  }
+
+  function setAntennaLayout(count: number) {
+    setProfileAntennaCount(count);
+    setSelectedAntennas(Array.from({ length: count }, (_, index) => index + 1));
   }
 
   const visibleTags = [...tags.values()]
@@ -179,9 +219,14 @@ function App() {
 
           {!connected ? (
             <div className="connect-form">
-              <label>Reader ID<input value={readerId} onChange={(event) => setReaderId(event.target.value)} /></label>
+              <label>Reader ID<input list="reader-profiles" value={readerId} onChange={(event) => {
+                setReaderId(event.target.value);
+                const stored = profiles.find((profile) => profile.readerId === event.target.value);
+                if (stored) applyProfile(stored);
+              }} /><datalist id="reader-profiles">{profiles.map((profile) => <option key={profile.readerId} value={profile.readerId}>{profile.host}</option>)}</datalist></label>
               <label>Hostname or IP<input value={host} onChange={(event) => setHost(event.target.value)} /></label>
               <label>Port<input type="number" value={port} onChange={(event) => setPort(Number(event.target.value))} /></label>
+              <label>Ports<select value={profileAntennaCount} onChange={(event) => setAntennaLayout(Number(event.target.value))}><option value={4}>4</option><option value={8}>8</option></select></label>
               <button className="primary" onClick={connect} disabled={busy || !serviceOnline || !readerId || !host}>{busy ? "Connecting…" : serviceOnline ? "Connect reader" : "Starting service…"}</button>
             </div>
           ) : (
@@ -202,7 +247,7 @@ function App() {
               <p className="field-label">ACTIVE ANTENNAS</p>
               <div className="antenna-grid">
                 {Array.from({ length: antennaCount }, (_, index) => index + 1).map((id) => (
-                  <button key={id} className={selectedAntennas.includes(id) ? "selected" : ""} onClick={() => toggleAntenna(id)} disabled={!connected || inventoryRunning}>
+                  <button key={id} className={selectedAntennas.includes(id) ? "selected" : ""} onClick={() => toggleAntenna(id)} disabled={inventoryRunning}>
                     <span className="antenna-wave">⌁</span><span>A{id}</span>
                   </button>
                 ))}

@@ -21,6 +21,7 @@ var tests = new (string Name, Action Run)[]
     ("Negotiates and discovers reader capabilities", NegotiatesAndDiscoversCapabilities),
     ("Falls back for LLRP 1.0.1 readers", FallsBackForLegacyReaders),
     ("Runs inventory and decodes tag reports", RunsInventoryAndDecodesTagReports),
+    ("Encodes an eight-antenna inventory", EncodesEightAntennaInventory),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
 };
 
@@ -271,6 +272,23 @@ static void StopsActiveInventoryWhenDisposed()
     True(
         connection.SentMessages.Any(message => message.Type is LlrpMessageType.DeleteRoSpec),
         "Disposal did not delete the active ROSpec.");
+}
+
+static void EncodesEightAntennaInventory()
+{
+    var antennas = Enumerable.Range(1, 8).Select(value => (ushort)value).ToArray();
+    var encoded = LlrpInventoryMessageBuilder.BuildAddRoSpec(new InventoryPlan(3003, antennas));
+    var roSpec = LlrpTlvParameterCodec.DecodeMany(encoded.Span).Single();
+    var children = LlrpTlvParameterCodec.DecodeMany(roSpec.Value.Span[6..]);
+    var aiSpec = children.Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+
+    Equal((ushort)8, BinaryPrimitives.ReadUInt16BigEndian(aiSpec.Value.Span));
+    for (var index = 0; index < antennas.Length; index++)
+    {
+        Equal(
+            antennas[index],
+            BinaryPrimitives.ReadUInt16BigEndian(aiSpec.Value.Span[(2 + index * 2)..]));
+    }
 }
 
 static void Equal<T>(T expected, T actual)

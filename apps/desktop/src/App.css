@@ -30,10 +30,10 @@ h2 { margin-bottom:0; font-size:18px; letter-spacing:-.025em; }
 .reader-heading { display:flex; align-items:center; gap:15px; min-width:245px; }
 .reader-icon { width:46px; height:46px; display:grid; place-items:center; border-radius:12px; color:var(--green); background:#e7f4ec; font-size:23px; }
 .muted { margin:4px 0 0; color:var(--muted); font:400 11px ui-monospace,"SFMono-Regular",Consolas,monospace; }
-.connect-form { display:grid; grid-template-columns:150px minmax(220px,1fr) 92px auto; gap:10px; align-items:end; flex:1; max-width:800px; margin-left:25px; }
+.connect-form { display:grid; grid-template-columns:140px minmax(190px,1fr) 82px 70px auto; gap:10px; align-items:end; flex:1; max-width:850px; margin-left:25px; }
 label,.field-label { color:#7b847f; font-size:10px; font-weight:700; letter-spacing:.06em; }
-input { width:100%; height:39px; margin-top:6px; padding:0 11px; border:1px solid #d8dfd8; border-radius:8px; color:#17231e; background:white; outline:none; }
-input:focus { border-color:#6ea989; box-shadow:0 0 0 3px #4a8b691a; }
+input,select { width:100%; height:39px; margin-top:6px; padding:0 11px; border:1px solid #d8dfd8; border-radius:8px; color:#17231e; background:white; outline:none; }
+input:focus,select:focus { border-color:#6ea989; box-shadow:0 0 0 3px #4a8b691a; }
 .primary { height:39px; padding:0 17px; color:white; background:var(--green); border:0; border-radius:8px; font-weight:700; font-size:12px; }
 .primary:hover { background:#185e42; }
 .reader-details { display:flex; align-items:center; gap:32px; }
@@ -83,4 +83,4 @@ tr:hover td { background:#f8faf7; }
 .empty-rings { width:72px; height:72px; margin-bottom:17px; display:grid; place-items:center; border:1px solid #d9e5dc; border-radius:50%; box-shadow:0 0 0 11px #f4f8f4,0 0 0 12px #e6ece7; color:#5c9a77; font-size:31px; }
 .empty-state h3 { margin-bottom:6px; color:#536159; font-size:14px; }
 .empty-state p { max-width:280px; font-size:11px; }
-@media(max-width:1100px){ main{padding-left:25px;padding-right:25px}.reader-details{gap:18px}.connect-form{grid-template-columns:125px 1fr 80px}.connect-form .primary{grid-column:2/4} }
+@media(max-width:1100px){ main{padding-left:25px;padding-right:25px}.reader-details{gap:18px}.connect-form{grid-template-columns:120px 1fr 75px 65px}.connect-form .primary{grid-column:2/5} }
