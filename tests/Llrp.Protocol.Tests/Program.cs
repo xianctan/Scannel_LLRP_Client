@@ -21,6 +21,7 @@ var tests = new (string Name, Action Run)[]
     ("Decodes Impinj GeneralDeviceCapabilities", DecodesImpinjGeneralDeviceCapabilities),
     ("Decodes regulatory RF capabilities", DecodesRegulatoryRfCapabilities),
     ("Decodes configured ROSpecs", DecodesConfiguredRoSpecs),
+    ("Decodes antenna properties", DecodesAntennaProperties),
     ("Negotiates and discovers reader capabilities", NegotiatesAndDiscoversCapabilities),
     ("Falls back for LLRP 1.0.1 readers", FallsBackForLegacyReaders),
     ("Runs inventory and decodes tag reports", RunsInventoryAndDecodesTagReports),
@@ -265,6 +266,41 @@ static void DecodesConfiguredRoSpecs()
     Equal((uint)42, configured[0].Id);
     Equal((byte)3, configured[0].Priority);
     Equal("Inactive", configured[0].State);
+}
+
+static void DecodesAntennaProperties()
+{
+    var status = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.LlrpStatus,
+        new byte[] { 0, 0, 0, 0 }));
+    var connectedValue = new byte[5];
+    connectedValue[0] = 0x80;
+    BinaryPrimitives.WriteUInt16BigEndian(connectedValue.AsSpan(1), 1);
+    BinaryPrimitives.WriteInt16BigEndian(connectedValue.AsSpan(3), 615);
+    var connected = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.AntennaProperties,
+        connectedValue));
+    var disconnectedValue = new byte[5];
+    BinaryPrimitives.WriteUInt16BigEndian(disconnectedValue.AsSpan(1), 8);
+    BinaryPrimitives.WriteInt16BigEndian(disconnectedValue.AsSpan(3), -125);
+    var disconnected = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.AntennaProperties,
+        disconnectedValue));
+    var payload = status.Concat(disconnected).Concat(connected).ToArray();
+
+    var antennas = LlrpAntennaPropertiesDecoder.Decode(new LlrpMessage(
+        LlrpVersion.Version1_1,
+        LlrpMessageType.GetReaderConfigResponse,
+        1,
+        payload));
+
+    Equal(2, antennas.Count);
+    Equal((ushort)1, antennas[0].AntennaId);
+    True(antennas[0].Connected, "Antenna 1 should be connected.");
+    Equal((short)615, antennas[0].GainCentiDbi);
+    Equal(6.15, antennas[0].GainDbi);
+    Equal((ushort)8, antennas[1].AntennaId);
+    True(!antennas[1].Connected, "Antenna 8 should be disconnected.");
 }
 
 static void NegotiatesAndDiscoversCapabilities()
@@ -614,6 +650,11 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
                 LlrpMessageType.GetRoSpecsResponse,
                 message.MessageId,
                 BuildSuccessStatus()),
+            LlrpMessageType.GetReaderConfig => new LlrpMessage(
+                message.Version,
+                LlrpMessageType.GetReaderConfigResponse,
+                message.MessageId,
+                BuildAntennaPropertiesResponse()),
             LlrpMessageType.AddRoSpec => BuildSuccessResponse(message, LlrpMessageType.AddRoSpecResponse),
             LlrpMessageType.EnableRoSpec => BuildSuccessResponse(message, LlrpMessageType.EnableRoSpecResponse),
             LlrpMessageType.StartRoSpec => BuildSuccessResponse(message, LlrpMessageType.StartRoSpecResponse),
@@ -738,6 +779,18 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
         status.CopyTo(response, 0);
         general.CopyTo(response, status.Length);
         return response;
+    }
+
+    private static byte[] BuildAntennaPropertiesResponse()
+    {
+        var value = new byte[5];
+        value[0] = 0x80;
+        BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(1), 1);
+        BinaryPrimitives.WriteInt16BigEndian(value.AsSpan(3), 600);
+        var antenna = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.AntennaProperties,
+            value));
+        return BuildSuccessStatus().Concat(antenna).ToArray();
     }
 
     private static byte[] BuildSuccessStatus() => BuildStatus(LlrpStatusCode.Success);

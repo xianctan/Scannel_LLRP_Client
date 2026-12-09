@@ -51,6 +51,12 @@ function App() {
     : selectedPowerValues.every((value) => value === selectedPowerValues[0])
       ? selectedPowerValues[0] ?? ""
       : "mixed";
+  const antennaProperties = new Map(
+    (reader?.antennaProperties ?? []).map((antenna) => [antenna.antennaId, antenna]),
+  );
+  const disconnectedSelected = selectedAntennas.filter((antenna) =>
+    antennaProperties.get(antenna)?.connected === false,
+  );
 
   useEffect(() => {
     const storedProfiles = loadProfiles();
@@ -218,6 +224,13 @@ function App() {
     });
   }
 
+  function refreshAntennas() {
+    void perform(async () => {
+      if (!api || !connected) throw new Error("Connect a reader before refreshing antenna status.");
+      setReader(await api.refreshAntennas(readerId));
+    });
+  }
+
   function toggleAntenna(id: number) {
     setSelectedAntennas((current) => current.includes(id)
       ? current.filter((value) => value !== id)
@@ -336,13 +349,34 @@ function App() {
               </div>
             </div>
             <div className="antenna-section">
-              <p className="field-label">ACTIVE ANTENNAS</p>
+              <div className="antenna-heading">
+                <p className="field-label">ACTIVE ANTENNAS</p>
+                <button className="antenna-refresh" onClick={refreshAntennas} disabled={!connected || busy || inventoryRunning}>Refresh status</button>
+              </div>
+              {disconnectedSelected.length > 0 && (
+                <div className="antenna-warning">
+                  A{disconnectedSelected.join(", A")} reported disconnected. Inventory is still allowed for hardware testing.
+                </div>
+              )}
               <div className="antenna-grid">
-                {Array.from({ length: antennaCount }, (_, index) => index + 1).map((id) => (
-                  <button key={id} className={selectedAntennas.includes(id) ? "selected" : ""} onClick={() => toggleAntenna(id)} disabled={inventoryRunning}>
-                    <span className="antenna-wave">⌁</span><span>A{id}</span>
-                  </button>
-                ))}
+                {Array.from({ length: antennaCount }, (_, index) => index + 1).map((id) => {
+                  const properties = antennaProperties.get(id);
+                  const status = properties ? (properties.connected ? "connected" : "disconnected") : "unknown";
+                  return (
+                    <button
+                      key={id}
+                      className={`${selectedAntennas.includes(id) ? "selected" : ""} ${status}`}
+                      onClick={() => toggleAntenna(id)}
+                      disabled={inventoryRunning}
+                      title={properties ? `${properties.connected ? "Connected" : "Disconnected"} · ${properties.gainDbi.toFixed(2)} dBi` : "Status not reported"}
+                    >
+                      <span className="antenna-state-dot" />
+                      <span className="antenna-wave">⌁</span>
+                      <span>A{id}</span>
+                      <small>{properties ? `${properties.gainDbi.toFixed(2)} dBi` : "Unknown"}</small>
+                    </button>
+                  );
+                })}
               </div>
               {powerLevels.length > 0 && selectedAntennas.length > 0 && (
                 <div className="antenna-power-list">

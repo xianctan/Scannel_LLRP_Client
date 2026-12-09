@@ -100,6 +100,27 @@ app.MapDelete("/api/readers/{readerId}", async (string readerId, ReaderSessionRe
         : Results.NotFound();
 });
 
+app.MapPost("/api/readers/{readerId}/antennas/refresh", async (
+    string readerId,
+    ReaderSessionRegistry registry,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var session = registry.GetSession(readerId);
+        await session.RefreshAntennaPropertiesAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        return Results.Ok(registry.Get(readerId));
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (LlrpProtocolException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
 app.MapPost("/api/readers/{readerId}/inventory/start", async (
     string readerId,
     StartInventoryRequest request,
@@ -313,7 +334,8 @@ public sealed class ReaderSessionRegistry : IAsyncDisposable
             session.ProtocolVersion.ToString(),
             session.Capabilities,
             session.ActiveRoSpecIds,
-            session.ConfiguredRoSpecs);
+            session.ConfiguredRoSpecs,
+            session.AntennaProperties);
 }
 
 public sealed record ReaderSnapshot(
@@ -324,5 +346,6 @@ public sealed record ReaderSnapshot(
     string ProtocolVersion,
     ReaderCapabilities? Capabilities,
     IReadOnlyCollection<uint> ActiveRoSpecIds,
-    IReadOnlyList<ReaderRoSpec> ConfiguredRoSpecs);
+    IReadOnlyList<ReaderRoSpec> ConfiguredRoSpecs,
+    IReadOnlyList<ReaderAntennaProperties> AntennaProperties);
 

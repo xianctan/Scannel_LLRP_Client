@@ -28,6 +28,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
     private readonly HashSet<uint> _activeRoSpecs = [];
     private readonly CancellationTokenSource _lifetime = new();
     private ReaderRoSpec[] _configuredRoSpecs = [];
+    private ReaderAntennaProperties[] _antennaProperties = [];
     private Task? _receiveLoop;
     private int _nextMessageId;
 
@@ -43,6 +44,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
     public ChannelReader<LlrpMessage> Notifications => _notifications.Reader;
     public ChannelReader<TagObservation> TagObservations => _tagObservations.Reader;
     public IReadOnlyList<ReaderRoSpec> ConfiguredRoSpecs => _configuredRoSpecs;
+    public IReadOnlyList<ReaderAntennaProperties> AntennaProperties => _antennaProperties;
     public IReadOnlyCollection<uint> ActiveRoSpecIds
     {
         get
@@ -88,6 +90,30 @@ public sealed class LlrpReaderSession : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
         Capabilities = LlrpReaderCapabilitiesDecoder.Decode(response);
         await RefreshConfiguredRoSpecsAsync(timeout, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await RefreshAntennaPropertiesAsync(timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LlrpProtocolException)
+        {
+            // AntennaProperties is optional in LLRP. Keep the connection usable when a reader omits it.
+            _antennaProperties = [];
+        }
+    }
+
+    public async Task<IReadOnlyList<ReaderAntennaProperties>> RefreshAntennaPropertiesAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await RequestAsync(
+            LlrpMessageType.GetReaderConfig,
+            LlrpMessageType.GetReaderConfigResponse,
+            LlrpMessageBodies.EncodeGetReaderConfig(LlrpRequestedConfiguration.AntennaProperties),
+            timeout,
+            ProtocolVersion,
+            cancellationToken).ConfigureAwait(false);
+        _antennaProperties = LlrpAntennaPropertiesDecoder.Decode(response).ToArray();
+        return _antennaProperties;
     }
 
     public async Task<IReadOnlyList<ReaderRoSpec>> RefreshConfiguredRoSpecsAsync(

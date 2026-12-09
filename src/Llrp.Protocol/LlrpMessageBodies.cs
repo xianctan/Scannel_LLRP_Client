@@ -11,6 +11,20 @@ public static class LlrpMessageBodies
     public static ReadOnlyMemory<byte> EncodeGetReaderCapabilities(LlrpRequestedCapabilities requested) =>
         new byte[] { (byte)requested };
 
+    public static ReadOnlyMemory<byte> EncodeGetReaderConfig(
+        LlrpRequestedConfiguration requested,
+        ushort antennaId = 0,
+        ushort gpiPortNumber = 0,
+        ushort gpoPortNumber = 0)
+    {
+        var bytes = new byte[7];
+        BinaryPrimitives.WriteUInt16BigEndian(bytes, antennaId);
+        bytes[2] = (byte)requested;
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(3), gpiPortNumber);
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(5), gpoPortNumber);
+        return bytes;
+    }
+
     public static LlrpVersionResponse DecodeGetSupportedVersionResponse(LlrpMessage message)
     {
         if (message.Type is not LlrpMessageType.GetSupportedVersionResponse)
@@ -72,6 +86,22 @@ public enum LlrpRequestedCapabilities : byte
     Llrp = 2,
     Regulatory = 3,
     AirProtocol = 4
+}
+
+public enum LlrpRequestedConfiguration : byte
+{
+    All = 0,
+    Identification = 1,
+    AntennaProperties = 2,
+    AntennaConfiguration = 3,
+    RoReportSpec = 4,
+    ReaderEventNotificationSpec = 5,
+    AccessReportSpec = 6,
+    LlrpConfigurationStateValue = 7,
+    KeepaliveSpec = 8,
+    GpiPortCurrentState = 9,
+    GpoWriteData = 10,
+    EventsAndReports = 11
 }
 
 public sealed record LlrpVersionResponse(

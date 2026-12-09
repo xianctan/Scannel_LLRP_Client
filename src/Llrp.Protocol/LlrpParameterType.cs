@@ -20,6 +20,7 @@ public enum LlrpParameterType : ushort
     AiSpec = 183,
     AiSpecStopTrigger = 184,
     InventoryParameterSpec = 186,
+    AntennaProperties = 221,
     AntennaConfiguration = 222,
     RfTransmitter = 224,
     RoReportSpec = 237,

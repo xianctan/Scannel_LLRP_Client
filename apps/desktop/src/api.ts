@@ -56,12 +56,20 @@ export interface ReaderSnapshot {
   capabilities: ReaderCapabilities | null;
   activeRoSpecIds: number[];
   configuredRoSpecs: ReaderRoSpec[];
+  antennaProperties: ReaderAntennaProperties[];
 }
 
 export interface ReaderRoSpec {
   id: number;
   priority: number;
   state: "Disabled" | "Inactive" | "Active";
+}
+
+export interface ReaderAntennaProperties {
+  antennaId: number;
+  connected: boolean;
+  gainCentiDbi: number;
+  gainDbi: number;
 }
 
 export interface TagObservation {
@@ -117,6 +125,14 @@ export class RfidApi {
   async disconnect(readerId: string): Promise<void> {
     const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}`, { method: "DELETE" });
     if (!response.ok && response.status !== 404) throw await responseError(response);
+  }
+
+  async refreshAntennas(readerId: string): Promise<ReaderSnapshot> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/antennas/refresh`, {
+      method: "POST",
+    });
+    if (!response.ok) throw await responseError(response);
+    return response.json();
   }
 
   async startInventory(
