@@ -7,13 +7,17 @@ namespace Llrp.Transport;
 
 public sealed class TcpLlrpConnection(
     int maximumMessageLength = LlrpMessageCodec.DefaultMaximumMessageLength,
-    TimeSpan? connectTimeout = null)
+    TimeSpan? connectTimeout = null,
+    ILlrpAddressResolver? addressResolver = null)
     : ILlrpConnection
 {
     private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan MaximumAddressAttemptTime = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan MaximumAddressAttemptTime = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ResolutionRetryDelay = TimeSpan.FromMilliseconds(250);
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly TimeSpan _connectTimeout = connectTimeout ?? DefaultConnectTimeout;
+    private readonly ILlrpAddressResolver _addressResolver =
+        addressResolver ?? SystemLlrpAddressResolver.Instance;
     private TcpClient? _client;
     private NetworkStream? _stream;
 
@@ -40,51 +44,69 @@ public sealed class TcpLlrpConnection(
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(_connectTimeout);
 
-        IPAddress[] addresses;
-        try
+        var failures = new Dictionary<string, string>(StringComparer.Ordinal);
+        var resolutionAttempts = 0;
+        var addressAttempts = 0;
+        while (!timeoutSource.IsCancellationRequested)
         {
-            addresses = await Dns.GetHostAddressesAsync(host, timeoutSource.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new TimeoutException($"Resolving reader host '{host}' exceeded {_connectTimeout.TotalSeconds:g} seconds.");
-        }
-
-        var candidates = addresses
-            .Distinct()
-            .OrderBy(AddressPreference)
-            .ToArray();
-        if (candidates.Length == 0)
-        {
-            throw new SocketException((int)SocketError.HostNotFound);
-        }
-
-        var failures = new List<string>();
-        foreach (var address in candidates)
-        {
-            var client = new TcpClient(address.AddressFamily) { NoDelay = true };
-            using var attemptSource = CancellationTokenSource.CreateLinkedTokenSource(timeoutSource.Token);
-            attemptSource.CancelAfter(MaximumAddressAttemptTime);
+            IPAddress[] addresses;
             try
             {
-                await client.ConnectAsync(address, port, attemptSource.Token).ConfigureAwait(false);
-                _client = client;
-                _stream = client.GetStream();
-                return;
+                resolutionAttempts++;
+                addresses = await _addressResolver.ResolveAsync(host, timeoutSource.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                failures.Add($"{FormatEndpoint(address, port)} timed out");
+                break;
             }
             catch (SocketException exception)
             {
-                failures.Add($"{FormatEndpoint(address, port)}: {exception.Message}");
+                failures["DNS"] = exception.Message;
+                addresses = [];
             }
-            finally
+
+            var candidates = addresses
+                .Distinct()
+                .OrderBy(AddressPreference)
+                .ToArray();
+            if (candidates.Length == 0)
             {
-                if (!client.Connected)
+                failures["DNS"] = "no addresses returned";
+            }
+
+            foreach (var address in candidates)
+            {
+                addressAttempts++;
+                var endpoint = FormatEndpoint(address, port);
+                var client = new TcpClient(address.AddressFamily) { NoDelay = true };
+                using var attemptSource = CancellationTokenSource.CreateLinkedTokenSource(timeoutSource.Token);
+                attemptSource.CancelAfter(MaximumAddressAttemptTime);
+                try
                 {
-                    client.Dispose();
+                    await client.ConnectAsync(address, port, attemptSource.Token).ConfigureAwait(false);
+                    _client = client;
+                    _stream = client.GetStream();
+                    return;
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    failures[endpoint] = "timed out";
+                }
+                catch (SocketException exception)
+                {
+                    failures[endpoint] = exception.SocketErrorCode.ToString();
+                }
+                finally
+                {
+                    if (!client.Connected)
+                    {
+                        client.Dispose();
+                    }
+                }
+
+                if (timeoutSource.IsCancellationRequested)
+                {
+                    break;
                 }
             }
 
@@ -92,12 +114,24 @@ public sealed class TcpLlrpConnection(
             {
                 break;
             }
+
+            try
+            {
+                await Task.Delay(ResolutionRetryDelay, timeoutSource.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var detail = failures.Count == 0 ? "No resolved address accepted the connection." : string.Join("; ", failures);
+        var detail = failures.Count == 0
+            ? "No resolved address accepted the connection."
+            : string.Join("; ", failures.Select(failure => $"{failure.Key}: {failure.Value}"));
         throw new TimeoutException(
-            $"Could not connect to LLRP reader '{host}:{port}' within {_connectTimeout.TotalSeconds:g} seconds. {detail}");
+            $"Could not connect to LLRP reader '{host}:{port}' within {_connectTimeout.TotalSeconds:g} seconds " +
+            $"after {resolutionAttempts} resolution and {addressAttempts} address attempts. {detail}");
     }
 
     public async ValueTask SendAsync(LlrpMessage message, CancellationToken cancellationToken = default)

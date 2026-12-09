@@ -17,6 +17,7 @@ var tests = new (string Name, Action Run)[]
     ("Round trips TLV parameters", RoundTripsTlvParameters),
     ("Uses the standard LLRP 2.0 header value", UsesCorrectVersionTwoHeaderValue),
     ("Connects TCP transport through hostname resolution", ConnectsTcpTransportThroughHostnameResolution),
+    ("Refreshes DNS candidates while connecting", RefreshesDnsCandidatesWhileConnecting),
     ("Decodes Impinj GeneralDeviceCapabilities", DecodesImpinjGeneralDeviceCapabilities),
     ("Decodes regulatory RF capabilities", DecodesRegulatoryRfCapabilities),
     ("Decodes configured ROSpecs", DecodesConfiguredRoSpecs),
@@ -114,6 +115,31 @@ static void ConnectsTcpTransportThroughHostnameResolution()
         using var accepted = listener.AcceptTcpClientAsync()
             .WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
         True(connection.IsConnected, "TCP transport did not report a connected state.");
+    }
+    finally
+    {
+        connection.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void RefreshesDnsCandidatesWhileConnecting()
+{
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    var resolver = new SequencedAddressResolver(
+        [IPAddress.Parse("127.0.0.2")],
+        [IPAddress.Loopback]);
+    var connection = new TcpLlrpConnection(
+        connectTimeout: TimeSpan.FromSeconds(3),
+        addressResolver: resolver);
+    try
+    {
+        connection.ConnectAsync("reader.local", port).AsTask().GetAwaiter().GetResult();
+        using var accepted = listener.AcceptTcpClientAsync()
+            .WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+        True(connection.IsConnected, "TCP transport did not connect after DNS refresh.");
+        True(resolver.CallCount >= 2, "The hostname was not resolved again after the stale address failed.");
     }
     finally
     {
@@ -658,5 +684,19 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
         LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
             (ushort)LlrpParameterType.LlrpStatus,
             new byte[] { (byte)((ushort)code >> 8), (byte)code, 0, 0 }));
+}
+
+sealed class SequencedAddressResolver(params IPAddress[][] responses) : ILlrpAddressResolver
+{
+    private int _callCount;
+
+    public int CallCount => _callCount;
+
+    public ValueTask<IPAddress[]> ResolveAsync(string host, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var call = Interlocked.Increment(ref _callCount);
+        return ValueTask.FromResult(responses[Math.Min(call - 1, responses.Length - 1)]);
+    }
 }
 
