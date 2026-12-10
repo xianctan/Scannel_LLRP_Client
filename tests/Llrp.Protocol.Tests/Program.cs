@@ -210,15 +210,17 @@ static void DecodesRegulatoryRfCapabilities()
     var frequency = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
         (ushort)LlrpParameterType.FrequencyInformation,
         frequencyValue));
-    var modeValue = new byte[26];
+    var modeValue = new byte[28];
     BinaryPrimitives.WriteUInt32BigEndian(modeValue, 1000);
     modeValue[4] = 0xC0; // DR 64/3 and EPC HAG conformance.
-    modeValue[5] = 0x8C; // Miller-4, PR-ASK, dense-interrogator mask.
-    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(6), 320_000);
-    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(10), 1_500);
-    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(14), 6_250);
-    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(18), 25_000);
-    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(22), 6_250);
+    modeValue[5] = 2; // Miller-4.
+    modeValue[6] = 0; // PR-ASK.
+    modeValue[7] = 3; // Dense-interrogator mask.
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(8), 320_000);
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(12), 1_500);
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(16), 6_250);
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(20), 25_000);
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(24), 6_250);
     var modeEntry = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
         (ushort)LlrpParameterType.UhfC1G2RfModeTableEntry,
         modeValue));

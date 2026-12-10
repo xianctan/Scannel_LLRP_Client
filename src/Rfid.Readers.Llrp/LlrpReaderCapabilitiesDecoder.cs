@@ -156,7 +156,7 @@ public static class LlrpReaderCapabilitiesDecoder
     private static ReaderRfMode DecodeRfMode(LlrpTlvParameter parameter)
     {
         var value = parameter.Value.Span;
-        const int fixedLength = 26;
+        const int fixedLength = 28;
         if (value.Length != fixedLength)
         {
             throw new LlrpProtocolException(
@@ -164,19 +164,18 @@ public static class LlrpReaderCapabilitiesDecoder
         }
 
         var modeFlags = value[4];
-        var modulationFlags = value[5];
         return new ReaderRfMode(
             BinaryPrimitives.ReadUInt32BigEndian(value),
             (byte)((modeFlags >> 7) & 0x01),
             (modeFlags & 0x40) != 0,
-            (byte)((modulationFlags >> 6) & 0x03),
-            (byte)((modulationFlags >> 4) & 0x03),
-            (byte)((modulationFlags >> 2) & 0x03),
-            BinaryPrimitives.ReadUInt32BigEndian(value[6..]),
-            BinaryPrimitives.ReadUInt32BigEndian(value[10..]),
-            BinaryPrimitives.ReadUInt32BigEndian(value[14..]),
-            BinaryPrimitives.ReadUInt32BigEndian(value[18..]),
-            BinaryPrimitives.ReadUInt32BigEndian(value[22..]));
+            value[5],
+            value[6],
+            value[7],
+            BinaryPrimitives.ReadUInt32BigEndian(value[8..]),
+            BinaryPrimitives.ReadUInt32BigEndian(value[12..]),
+            BinaryPrimitives.ReadUInt32BigEndian(value[16..]),
+            BinaryPrimitives.ReadUInt32BigEndian(value[20..]),
+            BinaryPrimitives.ReadUInt32BigEndian(value[24..]));
     }
 
     private static ReaderTransmitPowerLevel DecodeTransmitPowerLevel(LlrpTlvParameter parameter)
