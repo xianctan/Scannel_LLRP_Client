@@ -30,6 +30,8 @@ public enum LlrpParameterType : ushort
     LlrpStatus = 287,
     FieldError = 288,
     ParameterError = 289,
+    UhfC1G2RfModeTable = 328,
+    UhfC1G2RfModeTableEntry = 329,
     Custom = 1023
 }
 

@@ -112,7 +112,8 @@ public static class LlrpReaderCapabilitiesDecoder
                 false,
                 Array.Empty<ReaderTransmitPowerLevel>(),
                 Array.Empty<ReaderFrequencyHopTable>(),
-                Array.Empty<uint>());
+                Array.Empty<uint>(),
+                Array.Empty<ReaderRfMode>());
         }
 
         var uhfParameters = LlrpTlvParameterCodec.DecodeMany(uhf.Value.Span);
@@ -131,13 +132,51 @@ public static class LlrpReaderCapabilitiesDecoder
             (frequencyHopping, hopTables, fixedFrequencies) = DecodeFrequencyInformation(frequencyInformation);
         }
 
+        var rfModes = uhfParameters
+            .Where(candidate => candidate.Type == (ushort)LlrpParameterType.UhfC1G2RfModeTable)
+            .SelectMany(DecodeRfModeTable)
+            .ToArray();
+
         return new ReaderRegulatoryCapabilities(
             countryCode,
             communicationsStandard,
             frequencyHopping,
             powerLevels,
             hopTables,
-            fixedFrequencies);
+            fixedFrequencies,
+            rfModes);
+    }
+
+    private static IReadOnlyList<ReaderRfMode> DecodeRfModeTable(LlrpTlvParameter parameter) =>
+        LlrpTlvParameterCodec.DecodeMany(parameter.Value.Span)
+            .Where(candidate => candidate.Type == (ushort)LlrpParameterType.UhfC1G2RfModeTableEntry)
+            .Select(DecodeRfMode)
+            .ToArray();
+
+    private static ReaderRfMode DecodeRfMode(LlrpTlvParameter parameter)
+    {
+        var value = parameter.Value.Span;
+        const int fixedLength = 26;
+        if (value.Length != fixedLength)
+        {
+            throw new LlrpProtocolException(
+                $"UHFC1G2RFModeTableEntry must contain {fixedLength} bytes of fixed fields.");
+        }
+
+        var modeFlags = value[4];
+        var modulationFlags = value[5];
+        return new ReaderRfMode(
+            BinaryPrimitives.ReadUInt32BigEndian(value),
+            (byte)((modeFlags >> 7) & 0x01),
+            (modeFlags & 0x40) != 0,
+            (byte)((modulationFlags >> 6) & 0x03),
+            (byte)((modulationFlags >> 4) & 0x03),
+            (byte)((modulationFlags >> 2) & 0x03),
+            BinaryPrimitives.ReadUInt32BigEndian(value[6..]),
+            BinaryPrimitives.ReadUInt32BigEndian(value[10..]),
+            BinaryPrimitives.ReadUInt32BigEndian(value[14..]),
+            BinaryPrimitives.ReadUInt32BigEndian(value[18..]),
+            BinaryPrimitives.ReadUInt32BigEndian(value[22..]));
     }
 
     private static ReaderTransmitPowerLevel DecodeTransmitPowerLevel(LlrpTlvParameter parameter)

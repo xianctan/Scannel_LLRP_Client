@@ -33,6 +33,7 @@ function App() {
   const antennaCount = reader?.capabilities?.maximumAntennas ?? profileAntennaCount;
   const regulatory = reader?.capabilities?.regulatory;
   const powerLevels = regulatory?.transmitPowerLevels ?? [];
+  const rfModes = regulatory?.rfModes ?? [];
   const frequenciesKhz = regulatory?.frequencyHopping
     ? regulatory.frequencyHopTables.flatMap((table) => table.frequenciesKhz)
     : regulatory?.fixedFrequenciesKhz ?? [];
@@ -348,6 +349,20 @@ function App() {
                 {regulatory && <small>{channelSummary}</small>}
               </div>
             </div>
+            {rfModes.length > 0 && (
+              <details className="rf-mode-panel">
+                <summary><span>GEN2 RF MODES</span><strong>{rfModes.length}</strong></summary>
+                <div className="rf-mode-list">
+                  {rfModes.map((mode) => (
+                    <div key={mode.modeIdentifier} className="rf-mode-row">
+                      <div><strong>Mode {mode.modeIdentifier}</strong><small>{mode.modulation} · {mode.forwardLinkModulation}</small></div>
+                      <div><strong>{(mode.backscatterDataRateBps / 1000).toFixed(0)} kbps</strong><small>DR {mode.divideRatio} · PIE {mode.pieValue}</small></div>
+                      <div><strong>{(mode.minimumTariNanoseconds / 1000).toFixed(2)}–{(mode.maximumTariNanoseconds / 1000).toFixed(2)} µs</strong><small>{mode.spectralMask}{mode.epcHagConformance ? " · HAG" : ""}</small></div>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
             <div className="antenna-section">
               <div className="antenna-heading">
                 <p className="field-label">ACTIVE ANTENNAS</p>

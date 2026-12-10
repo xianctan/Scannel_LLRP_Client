@@ -55,6 +55,16 @@ input:focus,select:focus { border-color:#6ea989; box-shadow:0 0 0 3px #4a8b691a;
 .rf-capabilities strong { display:block; overflow:hidden; color:#36473e; font:500 10px ui-monospace,"SFMono-Regular",Consolas,monospace; text-overflow:ellipsis; white-space:nowrap; }
 .rf-capabilities small { display:block; margin-top:3px; color:#87918b; font-size:9px; }
 .power-select { height:30px; margin:0; padding:0 8px; border-radius:6px; font:500 10px ui-monospace,"SFMono-Regular",Consolas,monospace; }
+.rf-mode-panel { margin-top:10px; border:1px solid #e1e7e2; border-radius:9px; background:#f8faf8; }
+.rf-mode-panel summary { display:flex; align-items:center; justify-content:space-between; padding:10px 12px; color:#657169; cursor:pointer; font:600 8px ui-monospace,"SFMono-Regular",Consolas,monospace; letter-spacing:.11em; list-style:none; }
+.rf-mode-panel summary::-webkit-details-marker { display:none; }
+.rf-mode-panel summary strong { display:grid; place-items:center; min-width:20px; height:18px; border-radius:9px; color:#2c6e4d; background:#e6f2e9; font-size:9px; }
+.rf-mode-list { max-height:210px; overflow:auto; border-top:1px solid #e3e8e3; }
+.rf-mode-row { display:grid; gap:6px; padding:10px 12px; border-bottom:1px solid #e8ece8; }
+.rf-mode-row:last-child { border-bottom:0; }
+.rf-mode-row>div { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+.rf-mode-row strong { color:#37473f; font:600 9px ui-monospace,"SFMono-Regular",Consolas,monospace; }
+.rf-mode-row small { color:#859089; font-size:8px; text-align:right; }
 .live-badge { padding:5px 8px; border-radius:5px; color:#89918c; background:#eef1ee; font:500 9px ui-monospace,"SFMono-Regular",Consolas,monospace; letter-spacing:.12em; }
 .live-badge.active { color:#24724e; background:#e4f3e9; }
 .live-badge.active:before { content:""; display:inline-block; width:5px; height:5px; margin-right:5px; border-radius:50%; background:#39a56e; }

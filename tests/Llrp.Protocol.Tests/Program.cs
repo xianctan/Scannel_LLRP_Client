@@ -210,9 +210,25 @@ static void DecodesRegulatoryRfCapabilities()
     var frequency = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
         (ushort)LlrpParameterType.FrequencyInformation,
         frequencyValue));
-    var uhfValue = new byte[power.Length + frequency.Length];
+    var modeValue = new byte[26];
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue, 1000);
+    modeValue[4] = 0xC0; // DR 64/3 and EPC HAG conformance.
+    modeValue[5] = 0x8C; // Miller-4, PR-ASK, dense-interrogator mask.
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(6), 320_000);
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(10), 1_500);
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(14), 6_250);
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(18), 25_000);
+    BinaryPrimitives.WriteUInt32BigEndian(modeValue.AsSpan(22), 6_250);
+    var modeEntry = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.UhfC1G2RfModeTableEntry,
+        modeValue));
+    var modeTable = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.UhfC1G2RfModeTable,
+        modeEntry));
+    var uhfValue = new byte[power.Length + frequency.Length + modeTable.Length];
     power.CopyTo(uhfValue, 0);
     frequency.CopyTo(uhfValue, power.Length);
+    modeTable.CopyTo(uhfValue, power.Length + frequency.Length);
     var uhf = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
         (ushort)LlrpParameterType.UhfBandCapabilities,
         uhfValue));
@@ -240,6 +256,19 @@ static void DecodesRegulatoryRfCapabilities()
     Equal(30.25, capabilities.Regulatory.TransmitPowerLevels[0].Dbm);
     Equal((byte)3, capabilities.Regulatory.FrequencyHopTables[0].Id);
     Equal((uint)903_250, capabilities.Regulatory.FrequencyHopTables[0].FrequenciesKhz[1]);
+    Equal(1, capabilities.Regulatory.RfModes.Count);
+    var mode = capabilities.Regulatory.RfModes[0];
+    Equal((uint)1000, mode.ModeIdentifier);
+    Equal("64/3", mode.DivideRatio);
+    True(mode.EpcHagConformance, "Expected EPC HAG conformance.");
+    Equal("Miller-4", mode.Modulation);
+    Equal("PR-ASK", mode.ForwardLinkModulation);
+    Equal("Dense-interrogator", mode.SpectralMask);
+    Equal((uint)320_000, mode.BackscatterDataRateBps);
+    Equal((uint)1_500, mode.PieValue);
+    Equal((uint)6_250, mode.MinimumTariNanoseconds);
+    Equal((uint)25_000, mode.MaximumTariNanoseconds);
+    Equal((uint)6_250, mode.TariStepNanoseconds);
 }
 
 static void DecodesConfiguredRoSpecs()
@@ -463,7 +492,8 @@ static void EncodesAdvertisedRfTransmitterSettings()
             true,
             [new ReaderTransmitPowerLevel(7, 3025)],
             [new ReaderFrequencyHopTable(3, [902_750, 903_250])],
-            Array.Empty<uint>()));
+            Array.Empty<uint>(),
+            Array.Empty<ReaderRfMode>()));
     var plan = new InventoryPlan(4004, [1, 8], TransmitPowerIndex: 7);
     var encoded = LlrpInventoryMessageBuilder.BuildAddRoSpec(plan, capabilities);
     var roSpec = LlrpTlvParameterCodec.DecodeMany(encoded.Span).Single();
@@ -527,7 +557,8 @@ static void EncodesMixedPerAntennaPowerSettings()
             true,
             [new ReaderTransmitPowerLevel(7, 1000), new ReaderTransmitPowerLevel(8, 1200)],
             [new ReaderFrequencyHopTable(1, [902_750])],
-            Array.Empty<uint>()));
+            Array.Empty<uint>(),
+            Array.Empty<ReaderRfMode>()));
     var plan = new InventoryPlan(
         5005,
         [1, 2, 3, 4, 5, 6, 7, 8],

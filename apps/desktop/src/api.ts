@@ -34,6 +34,7 @@ export interface ReaderRegulatoryCapabilities {
   transmitPowerLevels: ReaderTransmitPowerLevel[];
   frequencyHopTables: ReaderFrequencyHopTable[];
   fixedFrequenciesKhz: number[];
+  rfModes: ReaderRfMode[];
 }
 
 export interface ReaderTransmitPowerLevel {
@@ -45,6 +46,24 @@ export interface ReaderTransmitPowerLevel {
 export interface ReaderFrequencyHopTable {
   id: number;
   frequenciesKhz: number[];
+}
+
+export interface ReaderRfMode {
+  modeIdentifier: number;
+  divideRatioValue: number;
+  epcHagConformance: boolean;
+  modulationValue: number;
+  forwardLinkModulationValue: number;
+  spectralMaskValue: number;
+  backscatterDataRateBps: number;
+  pieValue: number;
+  minimumTariNanoseconds: number;
+  maximumTariNanoseconds: number;
+  tariStepNanoseconds: number;
+  divideRatio: string;
+  modulation: string;
+  forwardLinkModulation: string;
+  spectralMask: string;
 }
 
 export interface ReaderSnapshot {
