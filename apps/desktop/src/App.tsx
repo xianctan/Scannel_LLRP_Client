@@ -25,6 +25,8 @@ function App() {
   const [readRate, setReadRate] = useState(0);
   const [antennaPowerIndices, setAntennaPowerIndices] = useState<Record<number, number | null>>({});
   const [rfModeIdentifier, setRfModeIdentifier] = useState<number | null>(null);
+  const [gen2Session, setGen2Session] = useState<number | null>(null);
+  const [tagPopulation, setTagPopulation] = useState(32);
   const readsSinceSample = useRef(0);
   const streamController = useRef<AbortController | null>(null);
 
@@ -116,6 +118,8 @@ function App() {
     setSelectedAntennas(profile.selectedAntennas);
     setAntennaPowerIndices(profile.antennaPowerIndices ?? {});
     setRfModeIdentifier(profile.rfModeIdentifier ?? null);
+    setGen2Session(profile.gen2Session ?? null);
+    setTagPopulation(profile.tagPopulation ?? 32);
   }
 
   function persistProfile(
@@ -123,6 +127,8 @@ function App() {
     antennas = selectedAntennas,
     powerIndices = antennaPowerIndices,
     modeIdentifier = rfModeIdentifier,
+    session = gen2Session,
+    population = tagPopulation,
   ) {
     setProfiles(saveProfile({
       readerId,
@@ -132,6 +138,8 @@ function App() {
       selectedAntennas: antennas,
       antennaPowerIndices: powerIndices,
       rfModeIdentifier: modeIdentifier,
+      gen2Session: session,
+      tagPopulation: population,
     }));
   }
 
@@ -209,6 +217,9 @@ function App() {
     void perform(async () => {
       if (!api) throw new Error("The local RFID service is unavailable.");
       if (selectedAntennas.length === 0) throw new Error("Select at least one antenna.");
+      if (gen2Session !== null && (!Number.isInteger(tagPopulation) || tagPopulation < 1 || tagPopulation > 65535)) {
+        throw new Error("Tag population must be a whole number from 1 to 65,535.");
+      }
       const snapshot = await api.startInventory(
         readerId,
         DEFAULT_ROSPEC_ID,
@@ -220,6 +231,11 @@ function App() {
             transmitPowerIndex: antennaPowerIndices[antenna]!,
           })),
         rfModeIdentifier,
+        gen2Session === null ? null : {
+          session: gen2Session,
+          tagPopulation,
+          tagTransitTimeMilliseconds: 0,
+        },
       );
       setReader(snapshot);
       persistProfile();
@@ -378,6 +394,36 @@ function App() {
                   </select>
                 ) : <strong>Not reported</strong>}
                 {rfModeIdentifier !== null && <small>Tari uses the advertised minimum for this mode</small>}
+              </div>
+              <div>
+                <span>GEN2 SESSION</span>
+                <select
+                  className="power-select"
+                  value={gen2Session ?? ""}
+                  onChange={(event) => setGen2Session(event.target.value === "" ? null : Number(event.target.value))}
+                  disabled={inventoryRunning}
+                >
+                  <option value="">Reader default</option>
+                  <option value={0}>S0</option>
+                  <option value={1}>S1</option>
+                  <option value={2}>S2</option>
+                  <option value={3}>S3</option>
+                </select>
+                <small>Controls how tags retain their inventoried state</small>
+              </div>
+              <div>
+                <span>TAG POPULATION</span>
+                <input
+                  className="power-select"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  step={1}
+                  value={tagPopulation}
+                  onChange={(event) => setTagPopulation(Number(event.target.value))}
+                  disabled={inventoryRunning || gen2Session === null}
+                />
+                <small>{gen2Session === null ? "Enable a session to override the reader" : "Estimated tags in the antenna field"}</small>
               </div>
             </div>
             {rfModes.length > 0 && (

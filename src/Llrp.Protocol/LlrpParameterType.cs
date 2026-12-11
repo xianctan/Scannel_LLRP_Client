@@ -34,6 +34,7 @@ public enum LlrpParameterType : ushort
     UhfC1G2RfModeTableEntry = 329,
     C1G2InventoryCommand = 330,
     C1G2RfControl = 335,
+    C1G2SingulationControl = 336,
     Custom = 1023
 }
 

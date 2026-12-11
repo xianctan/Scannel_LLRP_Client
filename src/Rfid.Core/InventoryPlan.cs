@@ -6,7 +6,8 @@ public sealed record InventoryPlan(
     ushort ReportEveryTags = 1,
     ushort? TransmitPowerIndex = null,
     IReadOnlyList<InventoryAntennaPowerSetting>? AntennaPowerSettings = null,
-    uint? RfModeIdentifier = null)
+    uint? RfModeIdentifier = null,
+    Gen2SingulationSettings? Singulation = null)
 {
     public IReadOnlyList<ushort> EffectiveAntennaIds =>
         AntennaIds is { Count: > 0 } ? AntennaIds : [0];
@@ -15,4 +16,9 @@ public sealed record InventoryPlan(
 public sealed record InventoryAntennaPowerSetting(
     ushort AntennaId,
     ushort TransmitPowerIndex);
+
+public sealed record Gen2SingulationSettings(
+    byte Session,
+    ushort TagPopulation,
+    uint TagTransitTimeMilliseconds = 0);
 

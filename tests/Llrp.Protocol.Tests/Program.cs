@@ -29,6 +29,7 @@ var tests = new (string Name, Action Run)[]
     ("Encodes only advertised RF transmitter settings", EncodesAdvertisedRfTransmitterSettings),
     ("Encodes mixed per-antenna power settings", EncodesMixedPerAntennaPowerSettings),
     ("Encodes only advertised Gen2 RF modes", EncodesAdvertisedGen2RfMode),
+    ("Encodes Gen2 session and population controls", EncodesGen2SingulationControls),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
 };
 
@@ -655,6 +656,38 @@ static void EncodesAdvertisedGen2RfMode()
     Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
         plan with { RfModeIdentifier = 999 },
         capabilities));
+}
+
+static void EncodesGen2SingulationControls()
+{
+    var plan = new InventoryPlan(
+        7007,
+        [1, 2],
+        Singulation: new Gen2SingulationSettings(3, 400));
+    var encoded = LlrpInventoryMessageBuilder.BuildAddRoSpec(plan);
+    var roSpec = LlrpTlvParameterCodec.DecodeMany(encoded.Span).Single();
+    var aiSpec = LlrpTlvParameterCodec.DecodeMany(roSpec.Value.Span[6..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+    var inventoryOffset = 2 + (2 * 2);
+    var inventory = LlrpTlvParameterCodec.DecodeMany(aiSpec.Value.Span[inventoryOffset..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.InventoryParameterSpec);
+    var configurations = LlrpTlvParameterCodec.DecodeMany(inventory.Value.Span[3..]);
+
+    Equal(2, configurations.Count);
+    foreach (var configuration in configurations)
+    {
+        var command = LlrpTlvParameterCodec.DecodeMany(configuration.Value.Span[2..]).Single();
+        Equal((ushort)LlrpParameterType.C1G2InventoryCommand, command.Type);
+        Equal((byte)0, command.Value.Span[0]);
+        var singulation = LlrpTlvParameterCodec.DecodeMany(command.Value.Span[1..]).Single();
+        Equal((ushort)LlrpParameterType.C1G2SingulationControl, singulation.Type);
+        Equal((byte)0xC0, singulation.Value.Span[0]);
+        Equal((ushort)400, BinaryPrimitives.ReadUInt16BigEndian(singulation.Value.Span[1..]));
+        Equal((uint)0, BinaryPrimitives.ReadUInt32BigEndian(singulation.Value.Span[3..]));
+    }
+
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        plan with { Singulation = new Gen2SingulationSettings(4, 400) }));
 }
 
 static void Equal<T>(T expected, T actual)

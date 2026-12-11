@@ -100,7 +100,8 @@ public static class LlrpInventoryMessageBuilder
                 nameof(plan));
         }
 
-        if (plan.TransmitPowerIndex is null && perAntenna.Count == 0 && plan.RfModeIdentifier is null)
+        if (plan.TransmitPowerIndex is null && perAntenna.Count == 0 &&
+            plan.RfModeIdentifier is null && plan.Singulation is null)
         {
             return Array.Empty<byte>();
         }
@@ -120,15 +121,27 @@ public static class LlrpInventoryMessageBuilder
                 nameof(plan));
         }
 
-        var regulatory = capabilities?.Regulatory
-            ?? throw new ArgumentException(
+        var regulatory = capabilities?.Regulatory;
+        if ((plan.TransmitPowerIndex is not null || perAntenna.Count > 0 || plan.RfModeIdentifier is not null) &&
+            regulatory is null)
+        {
+            throw new ArgumentException(
                 "RF settings cannot be selected because the reader did not report regulatory capabilities.",
                 nameof(capabilities));
+        }
+
+        if (plan.Singulation is { Session: > 3 })
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(plan),
+                plan.Singulation.Session,
+                "The Gen2 session must be between S0 and S3.");
+        }
 
         ReaderRfMode? rfMode = null;
         if (plan.RfModeIdentifier is not null)
         {
-            rfMode = regulatory.RfModes.FirstOrDefault(mode => mode.ModeIdentifier == plan.RfModeIdentifier.Value)
+            rfMode = regulatory!.RfModes.FirstOrDefault(mode => mode.ModeIdentifier == plan.RfModeIdentifier.Value)
                 ?? throw new ArgumentOutOfRangeException(
                     nameof(plan),
                     plan.RfModeIdentifier,
@@ -153,7 +166,7 @@ public static class LlrpInventoryMessageBuilder
         ushort channelIndex = 0;
         if (plan.TransmitPowerIndex is not null || perAntenna.Count > 0)
         {
-            if (regulatory.FrequencyHopping)
+            if (regulatory!.FrequencyHopping)
             {
                 var hopTable = regulatory.FrequencyHopTables.FirstOrDefault()
                     ?? throw new ArgumentException(
@@ -180,7 +193,7 @@ public static class LlrpInventoryMessageBuilder
             ? selectedAntennas.Select(antennaId =>
                 new InventoryAntennaPowerSetting(antennaId, plan.TransmitPowerIndex.Value))
             : perAntenna).ToDictionary(setting => setting.AntennaId);
-        IEnumerable<ushort> configuredAntennaIds = rfMode is null
+        IEnumerable<ushort> configuredAntennaIds = rfMode is null && plan.Singulation is null
             ? powerSettings.Keys
             : selectedAntennas;
 
@@ -189,7 +202,7 @@ public static class LlrpInventoryMessageBuilder
             var antennaParts = new List<ReadOnlyMemory<byte>>();
             if (powerSettings.TryGetValue(antennaId, out var powerSetting))
             {
-                if (!regulatory.TransmitPowerLevels.Any(level => level.Index == powerSetting.TransmitPowerIndex))
+                if (!regulatory!.TransmitPowerLevels.Any(level => level.Index == powerSetting.TransmitPowerIndex))
                 {
                     throw new ArgumentOutOfRangeException(
                         nameof(plan),
@@ -205,17 +218,36 @@ public static class LlrpInventoryMessageBuilder
                 antennaParts.Add(EncodeTlv((ushort)LlrpParameterType.RfTransmitter, transmitterValue));
             }
 
-            if (rfMode is not null)
+            if (rfMode is not null || plan.Singulation is not null)
             {
-                var rfControlValue = new byte[4];
-                BinaryPrimitives.WriteUInt16BigEndian(rfControlValue, (ushort)rfMode.ModeIdentifier);
-                BinaryPrimitives.WriteUInt16BigEndian(
-                    rfControlValue.AsSpan(2),
-                    (ushort)rfMode.MinimumTariNanoseconds);
-                var rfControl = EncodeTlv((ushort)LlrpParameterType.C1G2RfControl, rfControlValue);
-                var inventoryCommandValue = new byte[1 + rfControl.Length];
+                var commandParts = new List<ReadOnlyMemory<byte>>();
+                if (rfMode is not null)
+                {
+                    var rfControlValue = new byte[4];
+                    BinaryPrimitives.WriteUInt16BigEndian(rfControlValue, (ushort)rfMode.ModeIdentifier);
+                    BinaryPrimitives.WriteUInt16BigEndian(
+                        rfControlValue.AsSpan(2),
+                        (ushort)rfMode.MinimumTariNanoseconds);
+                    commandParts.Add(EncodeTlv((ushort)LlrpParameterType.C1G2RfControl, rfControlValue));
+                }
+
+                if (plan.Singulation is { } singulation)
+                {
+                    var singulationValue = new byte[7];
+                    singulationValue[0] = (byte)(singulation.Session << 6);
+                    BinaryPrimitives.WriteUInt16BigEndian(singulationValue.AsSpan(1), singulation.TagPopulation);
+                    BinaryPrimitives.WriteUInt32BigEndian(
+                        singulationValue.AsSpan(3),
+                        singulation.TagTransitTimeMilliseconds);
+                    commandParts.Add(EncodeTlv(
+                        (ushort)LlrpParameterType.C1G2SingulationControl,
+                        singulationValue));
+                }
+
+                var commandParameters = Concat(commandParts.ToArray());
+                var inventoryCommandValue = new byte[1 + commandParameters.Length];
                 inventoryCommandValue[0] = 0; // TagInventoryStateAware is false.
-                rfControl.CopyTo(inventoryCommandValue, 1);
+                commandParameters.CopyTo(inventoryCommandValue, 1);
                 antennaParts.Add(EncodeTlv(
                     (ushort)LlrpParameterType.C1G2InventoryCommand,
                     inventoryCommandValue));
