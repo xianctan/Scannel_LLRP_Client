@@ -12,6 +12,8 @@ export interface ReaderProfile {
   gen2Session?: number | null;
   tagPopulation?: number;
   gen2Target?: number | null;
+  epcPrefix?: string;
+  includeMatchingEpcs?: boolean;
 }
 
 export function loadProfiles(): ReaderProfile[] {

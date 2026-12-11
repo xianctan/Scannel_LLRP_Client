@@ -13,17 +13,18 @@ An early implementation of a vendor-neutral UHF RFID reader service. The core ta
 - Reader capability discovery, including identity, firmware, antennas, and GPIO counts
 - Generic TLV parameter framing with unknown-parameter preservation
 - Standards-based ROSpec add/enable/start and stop/disable/delete lifecycle
+- Per-antenna transmit power, Gen2 RF mode, session, population, and reader-side EPC-prefix filtering
 - EPC-96 and variable-length EPC tag-report decoding
 - Bounded normalized tag-observation stream
 - Automatic inventory cleanup during application shutdown
 - Self-contained .NET backend bundled as a Tauri sidecar
 - Dependency-free protocol smoke tests
 
-Reader configuration, tag filtering, access operations, and vendor extensions are the next milestones.
+Access operations, GPIO workflows, and vendor extensions are the next milestones.
 
 The first Tauri 2 desktop frontend is available in `apps/desktop`. It provides reader connection,
-4/8-port antenna profiles, inventory control, live tag aggregation, read-rate statistics, and EPC
-filtering. Reader profiles are retained locally.
+4/8-port antenna profiles, inventory control, live tag aggregation, read-rate statistics, local EPC
+search, and reader-side EPC-prefix filtering. Reader profiles are retained locally.
 
 ## Build and test
 

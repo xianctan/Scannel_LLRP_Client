@@ -101,7 +101,7 @@ public static class LlrpInventoryMessageBuilder
         }
 
         if (plan.TransmitPowerIndex is null && perAntenna.Count == 0 &&
-            plan.RfModeIdentifier is null && plan.Singulation is null)
+            plan.RfModeIdentifier is null && plan.Singulation is null && plan.EpcFilter is null)
         {
             return Array.Empty<byte>();
         }
@@ -152,6 +152,17 @@ public static class LlrpInventoryMessageBuilder
                     nameof(capabilities));
             }
         }
+
+        if (plan.EpcFilter is not null && plan.Singulation?.Target is not null)
+        {
+            throw new ArgumentException(
+                "EPC-prefix filtering cannot yet be combined with state-aware target A/B selection.",
+                nameof(plan));
+        }
+
+        (byte[] Bytes, ushort BitCount)? epcMask = plan.EpcFilter is null
+            ? null
+            : EncodeEpcPrefix(plan.EpcFilter.PrefixHex);
 
         ReaderRfMode? rfMode = null;
         if (plan.RfModeIdentifier is not null)
@@ -208,7 +219,7 @@ public static class LlrpInventoryMessageBuilder
             ? selectedAntennas.Select(antennaId =>
                 new InventoryAntennaPowerSetting(antennaId, plan.TransmitPowerIndex.Value))
             : perAntenna).ToDictionary(setting => setting.AntennaId);
-        IEnumerable<ushort> configuredAntennaIds = rfMode is null && plan.Singulation is null
+        IEnumerable<ushort> configuredAntennaIds = rfMode is null && plan.Singulation is null && plan.EpcFilter is null
             ? powerSettings.Keys
             : selectedAntennas;
 
@@ -233,9 +244,27 @@ public static class LlrpInventoryMessageBuilder
                 antennaParts.Add(EncodeTlv((ushort)LlrpParameterType.RfTransmitter, transmitterValue));
             }
 
-            if (rfMode is not null || plan.Singulation is not null)
+            if (rfMode is not null || plan.Singulation is not null || plan.EpcFilter is not null)
             {
                 var commandParts = new List<ReadOnlyMemory<byte>>();
+                if (plan.EpcFilter is { } filter && epcMask is { } mask)
+                {
+                    var maskValue = new byte[5 + mask.Bytes.Length];
+                    maskValue[0] = 0x40; // EPC memory bank.
+                    BinaryPrimitives.WriteUInt16BigEndian(maskValue.AsSpan(1), 32); // Skip CRC and PC words.
+                    BinaryPrimitives.WriteUInt16BigEndian(maskValue.AsSpan(3), mask.BitCount);
+                    mask.Bytes.CopyTo(maskValue, 5);
+                    var tagMask = EncodeTlv((ushort)LlrpParameterType.C1G2TagInventoryMask, maskValue);
+                    var action = EncodeTlv(
+                        (ushort)LlrpParameterType.C1G2TagInventoryStateUnawareFilterAction,
+                        new[] { filter.IncludeMatches ? (byte)0 : (byte)0x80 });
+                    var filterValue = new byte[1 + tagMask.Length + action.Length];
+                    filterValue[0] = 0; // Reader-selected truncation behavior.
+                    tagMask.CopyTo(filterValue, 1);
+                    action.CopyTo(filterValue, 1 + tagMask.Length);
+                    commandParts.Add(EncodeTlv((ushort)LlrpParameterType.C1G2Filter, filterValue));
+                }
+
                 if (rfMode is not null)
                 {
                     var rfControlValue = new byte[4];
@@ -290,6 +319,32 @@ public static class LlrpInventoryMessageBuilder
 
     private static byte[] EncodeTlv(ushort type, ReadOnlyMemory<byte> value) =>
         LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(type, value));
+
+    private static (byte[] Bytes, ushort BitCount) EncodeEpcPrefix(string prefixHex)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(prefixHex);
+        var normalized = new string(prefixHex
+            .Where(character => !char.IsWhiteSpace(character) && character is not '-' and not ':')
+            .ToArray());
+        if (normalized.Length == 0 || normalized.Any(character => !Uri.IsHexDigit(character)))
+        {
+            throw new ArgumentException("The EPC prefix must contain only hexadecimal digits.", nameof(prefixHex));
+        }
+
+        if (normalized.Length > ushort.MaxValue / 4)
+        {
+            throw new ArgumentOutOfRangeException(nameof(prefixHex), "The EPC prefix exceeds the LLRP mask limit.");
+        }
+
+        var bytes = new byte[(normalized.Length + 1) / 2];
+        for (var index = 0; index < normalized.Length; index++)
+        {
+            var nibble = Convert.ToByte(normalized[index].ToString(), 16);
+            bytes[index / 2] |= (byte)(nibble << (index % 2 == 0 ? 4 : 0));
+        }
+
+        return (bytes, (ushort)(normalized.Length * 4));
+    }
 
     private static byte[] Concat(params ReadOnlyMemory<byte>[] parts)
     {

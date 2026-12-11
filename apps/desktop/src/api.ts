@@ -121,6 +121,11 @@ export interface Gen2SingulationSettings {
   target: number | null;
 }
 
+export interface Gen2EpcFilter {
+  prefixHex: string;
+  includeMatches: boolean;
+}
+
 async function responseError(response: Response): Promise<Error> {
   try {
     const body = await response.json() as { detail?: string; error?: string; title?: string };
@@ -169,11 +174,12 @@ export class RfidApi {
     antennaPowerSettings: AntennaPowerSetting[],
     rfModeIdentifier: number | null,
     singulation: Gen2SingulationSettings | null,
+    epcFilter: Gen2EpcFilter | null,
   ): Promise<ReaderSnapshot> {
     const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings, rfModeIdentifier, singulation }),
+      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings, rfModeIdentifier, singulation, epcFilter }),
     });
     if (!response.ok) throw await responseError(response);
     return response.json();

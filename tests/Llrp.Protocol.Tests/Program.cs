@@ -30,6 +30,7 @@ var tests = new (string Name, Action Run)[]
     ("Encodes mixed per-antenna power settings", EncodesMixedPerAntennaPowerSettings),
     ("Encodes only advertised Gen2 RF modes", EncodesAdvertisedGen2RfMode),
     ("Encodes Gen2 session and population controls", EncodesGen2SingulationControls),
+    ("Encodes reader-side EPC prefix filters", EncodesEpcPrefixFilters),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
 };
 
@@ -718,6 +719,57 @@ static void EncodesGen2SingulationControls()
     Equal((byte)0xA0, action.Value.Span[0]);
 
     Throws<ArgumentException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(targetPlan));
+}
+
+static void EncodesEpcPrefixFilters()
+{
+    var plan = new InventoryPlan(8008, [1], EpcFilter: new Gen2EpcFilter("30:08-A", true));
+    var roSpec = LlrpTlvParameterCodec.DecodeMany(
+        LlrpInventoryMessageBuilder.BuildAddRoSpec(plan).Span).Single();
+    var aiSpec = LlrpTlvParameterCodec.DecodeMany(roSpec.Value.Span[6..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+    var inventory = LlrpTlvParameterCodec.DecodeMany(aiSpec.Value.Span[4..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.InventoryParameterSpec);
+    var configuration = LlrpTlvParameterCodec.DecodeMany(inventory.Value.Span[3..]).Single();
+    var command = LlrpTlvParameterCodec.DecodeMany(configuration.Value.Span[2..]).Single();
+    Equal((ushort)LlrpParameterType.C1G2InventoryCommand, command.Type);
+    Equal((byte)0, command.Value.Span[0]);
+
+    var filter = LlrpTlvParameterCodec.DecodeMany(command.Value.Span[1..]).Single();
+    Equal((ushort)LlrpParameterType.C1G2Filter, filter.Type);
+    Equal((byte)0, filter.Value.Span[0]);
+    var filterParts = LlrpTlvParameterCodec.DecodeMany(filter.Value.Span[1..]);
+    Equal(2, filterParts.Count);
+    var mask = filterParts[0];
+    Equal((ushort)LlrpParameterType.C1G2TagInventoryMask, mask.Type);
+    Equal((byte)0x40, mask.Value.Span[0]);
+    Equal((ushort)32, BinaryPrimitives.ReadUInt16BigEndian(mask.Value.Span[1..]));
+    Equal((ushort)20, BinaryPrimitives.ReadUInt16BigEndian(mask.Value.Span[3..]));
+    True(mask.Value.Span[5..].SequenceEqual(new byte[] { 0x30, 0x08, 0xA0 }), "EPC mask bytes differ.");
+    Equal((ushort)LlrpParameterType.C1G2TagInventoryStateUnawareFilterAction, filterParts[1].Type);
+    Equal((byte)0, filterParts[1].Value.Span[0]);
+
+    var excluded = plan with { EpcFilter = new Gen2EpcFilter("3008", false) };
+    var excludedRoSpec = LlrpTlvParameterCodec.DecodeMany(
+        LlrpInventoryMessageBuilder.BuildAddRoSpec(excluded).Span).Single();
+    var excludedAi = LlrpTlvParameterCodec.DecodeMany(excludedRoSpec.Value.Span[6..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+    var excludedInventory = LlrpTlvParameterCodec.DecodeMany(excludedAi.Value.Span[4..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.InventoryParameterSpec);
+    var excludedConfiguration = LlrpTlvParameterCodec.DecodeMany(excludedInventory.Value.Span[3..]).Single();
+    var excludedCommand = LlrpTlvParameterCodec.DecodeMany(excludedConfiguration.Value.Span[2..]).Single();
+    var excludedFilter = LlrpTlvParameterCodec.DecodeMany(excludedCommand.Value.Span[1..]).Single();
+    var excludedAction = LlrpTlvParameterCodec.DecodeMany(excludedFilter.Value.Span[1..])[1];
+    Equal((byte)0x80, excludedAction.Value.Span[0]);
+
+    Throws<ArgumentException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        plan with { EpcFilter = new Gen2EpcFilter("30ZZ") }));
+    var stateAwareCapabilities = new ReaderCapabilities(
+        0, 0, "test", 1, false, false, null, null,
+        CanDoTagInventoryStateAwareSingulation: true);
+    Throws<ArgumentException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        plan with { Singulation = new Gen2SingulationSettings(2, 32, Target: Gen2InventoryTarget.A) },
+        stateAwareCapabilities));
 }
 
 static void Equal<T>(T expected, T actual)

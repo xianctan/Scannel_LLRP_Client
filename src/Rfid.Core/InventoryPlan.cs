@@ -7,7 +7,8 @@ public sealed record InventoryPlan(
     ushort? TransmitPowerIndex = null,
     IReadOnlyList<InventoryAntennaPowerSetting>? AntennaPowerSettings = null,
     uint? RfModeIdentifier = null,
-    Gen2SingulationSettings? Singulation = null)
+    Gen2SingulationSettings? Singulation = null,
+    Gen2EpcFilter? EpcFilter = null)
 {
     public IReadOnlyList<ushort> EffectiveAntennaIds =>
         AntennaIds is { Count: > 0 } ? AntennaIds : [0];
@@ -28,4 +29,6 @@ public enum Gen2InventoryTarget : byte
     A = 0,
     B = 1
 }
+
+public sealed record Gen2EpcFilter(string PrefixHex, bool IncludeMatches = true);
 

@@ -28,6 +28,8 @@ function App() {
   const [gen2Session, setGen2Session] = useState<number | null>(null);
   const [tagPopulation, setTagPopulation] = useState(32);
   const [gen2Target, setGen2Target] = useState<number | null>(null);
+  const [epcPrefix, setEpcPrefix] = useState("");
+  const [includeMatchingEpcs, setIncludeMatchingEpcs] = useState(true);
   const readsSinceSample = useRef(0);
   const streamController = useRef<AbortController | null>(null);
 
@@ -122,6 +124,8 @@ function App() {
     setGen2Session(profile.gen2Session ?? null);
     setTagPopulation(profile.tagPopulation ?? 32);
     setGen2Target(profile.gen2Target ?? null);
+    setEpcPrefix(profile.epcPrefix ?? "");
+    setIncludeMatchingEpcs(profile.includeMatchingEpcs ?? true);
   }
 
   function persistProfile(
@@ -132,6 +136,8 @@ function App() {
     session = gen2Session,
     population = tagPopulation,
     target = gen2Target,
+    prefix = epcPrefix,
+    includeMatches = includeMatchingEpcs,
   ) {
     setProfiles(saveProfile({
       readerId,
@@ -144,6 +150,8 @@ function App() {
       gen2Session: session,
       tagPopulation: population,
       gen2Target: target,
+      epcPrefix: prefix,
+      includeMatchingEpcs: includeMatches,
     }));
   }
 
@@ -206,7 +214,7 @@ function App() {
       setAntennaPowerIndices(validPowerIndices);
       setRfModeIdentifier(validModeIdentifier);
       setGen2Target(validTarget);
-      persistProfile(count, antennas, validPowerIndices, validModeIdentifier, gen2Session, tagPopulation, validTarget);
+      persistProfile(count, antennas, validPowerIndices, validModeIdentifier, gen2Session, tagPopulation, validTarget, epcPrefix, includeMatchingEpcs);
     });
   }
 
@@ -228,6 +236,13 @@ function App() {
       if (gen2Session !== null && (!Number.isInteger(tagPopulation) || tagPopulation < 1 || tagPopulation > 65535)) {
         throw new Error("Tag population must be a whole number from 1 to 65,535.");
       }
+      const normalizedPrefix = epcPrefix.replace(/[\s:-]/g, "");
+      if (normalizedPrefix && !/^[0-9a-f]+$/i.test(normalizedPrefix)) {
+        throw new Error("The EPC prefix must contain only hexadecimal digits.");
+      }
+      if (normalizedPrefix && gen2Target !== null) {
+        throw new Error("EPC filtering cannot yet be combined with target A/B selection.");
+      }
       const snapshot = await api.startInventory(
         readerId,
         DEFAULT_ROSPEC_ID,
@@ -245,6 +260,7 @@ function App() {
           tagTransitTimeMilliseconds: 0,
           target: gen2Target,
         },
+        normalizedPrefix ? { prefixHex: normalizedPrefix, includeMatches: includeMatchingEpcs } : null,
       );
       setReader(snapshot);
       persistProfile();
@@ -447,6 +463,30 @@ function App() {
                   <option value={1}>State B</option>
                 </select>
                 <small>{reader?.capabilities?.canDoTagInventoryStateAwareSingulation ? "Inventory only tags in the selected state" : "Not supported by this reader"}</small>
+              </div>
+              <div>
+                <span>EPC PREFIX FILTER</span>
+                <input
+                  className="power-select"
+                  value={epcPrefix}
+                  onChange={(event) => setEpcPrefix(event.target.value.toUpperCase())}
+                  placeholder="Example: 3008"
+                  disabled={inventoryRunning || gen2Target !== null}
+                />
+                <small>Hexadecimal prefix from the first EPC bit</small>
+              </div>
+              <div>
+                <span>FILTER ACTION</span>
+                <select
+                  className="power-select"
+                  value={includeMatchingEpcs ? "include" : "exclude"}
+                  onChange={(event) => setIncludeMatchingEpcs(event.target.value === "include")}
+                  disabled={inventoryRunning || !epcPrefix.trim() || gen2Target !== null}
+                >
+                  <option value="include">Include matches only</option>
+                  <option value="exclude">Exclude matches</option>
+                </select>
+                <small>Applied by the reader before tag reports are sent</small>
               </div>
             </div>
             {rfModes.length > 0 && (
