@@ -135,7 +135,8 @@ app.MapPost("/api/readers/{readerId}/inventory/start", async (
             request.AntennaIds,
             request.ReportEveryTags,
             request.TransmitPowerIndex,
-            request.AntennaPowerSettings);
+            request.AntennaPowerSettings,
+            request.RfModeIdentifier);
         await session.StartInventoryAsync(plan, TimeSpan.FromSeconds(5), cancellationToken);
         return Results.Ok(registry.Get(readerId));
     }
@@ -224,7 +225,8 @@ public sealed record StartInventoryRequest(
     ushort[]? AntennaIds = null,
     ushort ReportEveryTags = 1,
     ushort? TransmitPowerIndex = null,
-    InventoryAntennaPowerSetting[]? AntennaPowerSettings = null);
+    InventoryAntennaPowerSetting[]? AntennaPowerSettings = null,
+    uint? RfModeIdentifier = null);
 
 public sealed class ReaderSessionRegistry : IAsyncDisposable
 {

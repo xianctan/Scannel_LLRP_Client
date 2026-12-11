@@ -8,6 +8,7 @@ export interface ReaderProfile {
   antennaCount: number;
   selectedAntennas: number[];
   antennaPowerIndices?: Record<string, number | null>;
+  rfModeIdentifier?: number | null;
 }
 
 export function loadProfiles(): ReaderProfile[] {

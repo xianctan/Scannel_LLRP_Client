@@ -24,6 +24,7 @@ function App() {
   const [serviceOnline, setServiceOnline] = useState(false);
   const [readRate, setReadRate] = useState(0);
   const [antennaPowerIndices, setAntennaPowerIndices] = useState<Record<number, number | null>>({});
+  const [rfModeIdentifier, setRfModeIdentifier] = useState<number | null>(null);
   const readsSinceSample = useRef(0);
   const streamController = useRef<AbortController | null>(null);
 
@@ -114,12 +115,14 @@ function App() {
     setProfileAntennaCount(profile.antennaCount);
     setSelectedAntennas(profile.selectedAntennas);
     setAntennaPowerIndices(profile.antennaPowerIndices ?? {});
+    setRfModeIdentifier(profile.rfModeIdentifier ?? null);
   }
 
   function persistProfile(
     count = antennaCount,
     antennas = selectedAntennas,
     powerIndices = antennaPowerIndices,
+    modeIdentifier = rfModeIdentifier,
   ) {
     setProfiles(saveProfile({
       readerId,
@@ -128,6 +131,7 @@ function App() {
       antennaCount: count,
       selectedAntennas: antennas,
       antennaPowerIndices: powerIndices,
+      rfModeIdentifier: modeIdentifier,
     }));
   }
 
@@ -177,9 +181,16 @@ function App() {
         Object.entries(antennaPowerIndices).filter(([antenna, index]) =>
           Number(antenna) <= count && (index === null || advertisedIndices.has(index))),
       );
+      const advertisedModes = new Set(
+        snapshot.capabilities?.regulatory?.rfModes.map((mode) => mode.modeIdentifier) ?? [],
+      );
+      const validModeIdentifier = rfModeIdentifier !== null && advertisedModes.has(rfModeIdentifier)
+        ? rfModeIdentifier
+        : null;
       setSelectedAntennas(antennas);
       setAntennaPowerIndices(validPowerIndices);
-      persistProfile(count, antennas, validPowerIndices);
+      setRfModeIdentifier(validModeIdentifier);
+      persistProfile(count, antennas, validPowerIndices, validModeIdentifier);
     });
   }
 
@@ -208,6 +219,7 @@ function App() {
             antennaId: antenna,
             transmitPowerIndex: antennaPowerIndices[antenna]!,
           })),
+        rfModeIdentifier,
       );
       setReader(snapshot);
       persistProfile();
@@ -347,6 +359,25 @@ function App() {
                 <span>{regulatory?.frequencyHopping ? "FREQUENCY HOPPING" : "FIXED FREQUENCY"}</span>
                 <strong title={channelSummary}>{frequencySummary}</strong>
                 {regulatory && <small>{channelSummary}</small>}
+              </div>
+              <div>
+                <span>GEN2 RF MODE</span>
+                {rfModes.length > 0 ? (
+                  <select
+                    className="power-select"
+                    value={rfModeIdentifier ?? ""}
+                    onChange={(event) => setRfModeIdentifier(event.target.value === "" ? null : Number(event.target.value))}
+                    disabled={inventoryRunning}
+                  >
+                    <option value="">Reader default</option>
+                    {rfModes.map((mode) => (
+                      <option key={mode.modeIdentifier} value={mode.modeIdentifier}>
+                        Mode {mode.modeIdentifier} · {mode.modulation} · {(mode.backscatterDataRateBps / 1000).toFixed(0)} kbps
+                      </option>
+                    ))}
+                  </select>
+                ) : <strong>Not reported</strong>}
+                {rfModeIdentifier !== null && <small>Tari uses the advertised minimum for this mode</small>}
               </div>
             </div>
             {rfModes.length > 0 && (

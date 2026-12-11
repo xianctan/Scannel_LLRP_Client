@@ -159,11 +159,12 @@ export class RfidApi {
     roSpecId: number,
     antennaIds: number[],
     antennaPowerSettings: AntennaPowerSetting[],
+    rfModeIdentifier: number | null,
   ): Promise<ReaderSnapshot> {
     const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings }),
+      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings, rfModeIdentifier }),
     });
     if (!response.ok) throw await responseError(response);
     return response.json();

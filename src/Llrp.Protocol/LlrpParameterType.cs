@@ -32,6 +32,8 @@ public enum LlrpParameterType : ushort
     ParameterError = 289,
     UhfC1G2RfModeTable = 328,
     UhfC1G2RfModeTableEntry = 329,
+    C1G2InventoryCommand = 330,
+    C1G2RfControl = 335,
     Custom = 1023
 }
 

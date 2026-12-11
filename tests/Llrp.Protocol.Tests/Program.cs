@@ -28,6 +28,7 @@ var tests = new (string Name, Action Run)[]
     ("Encodes an eight-antenna inventory", EncodesEightAntennaInventory),
     ("Encodes only advertised RF transmitter settings", EncodesAdvertisedRfTransmitterSettings),
     ("Encodes mixed per-antenna power settings", EncodesMixedPerAntennaPowerSettings),
+    ("Encodes only advertised Gen2 RF modes", EncodesAdvertisedGen2RfMode),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
 };
 
@@ -601,6 +602,58 @@ static void EncodesMixedPerAntennaPowerSettings()
         capabilities));
     Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
         plan with { AntennaPowerSettings = [new InventoryAntennaPowerSetting(1, 99)] },
+        capabilities));
+}
+
+static void EncodesAdvertisedGen2RfMode()
+{
+    var capabilities = new ReaderCapabilities(
+        25882,
+        2001052,
+        "test",
+        8,
+        false,
+        true,
+        0,
+        0,
+        new ReaderRegulatoryCapabilities(
+            840,
+            1,
+            true,
+            [new ReaderTransmitPowerLevel(1, 1000)],
+            [new ReaderFrequencyHopTable(1, [902_750])],
+            Array.Empty<uint>(),
+            [new ReaderRfMode(142, 1, false, 2, 0, 3, 256_000, 2_000, 20_000, 20_000, 0)]));
+    var plan = new InventoryPlan(
+        6006,
+        [1, 2],
+        AntennaPowerSettings: [new InventoryAntennaPowerSetting(1, 1)],
+        RfModeIdentifier: 142);
+    var encoded = LlrpInventoryMessageBuilder.BuildAddRoSpec(plan, capabilities);
+    var roSpec = LlrpTlvParameterCodec.DecodeMany(encoded.Span).Single();
+    var aiSpec = LlrpTlvParameterCodec.DecodeMany(roSpec.Value.Span[6..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+    var inventoryOffset = 2 + (2 * 2);
+    var inventory = LlrpTlvParameterCodec.DecodeMany(aiSpec.Value.Span[inventoryOffset..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.InventoryParameterSpec);
+    var configurations = LlrpTlvParameterCodec.DecodeMany(inventory.Value.Span[3..]);
+
+    Equal(2, configurations.Count);
+    Equal(2, LlrpTlvParameterCodec.DecodeMany(configurations[0].Value.Span[2..]).Count);
+    Equal(1, LlrpTlvParameterCodec.DecodeMany(configurations[1].Value.Span[2..]).Count);
+    foreach (var configuration in configurations)
+    {
+        var command = LlrpTlvParameterCodec.DecodeMany(configuration.Value.Span[2..])
+            .Single(parameter => parameter.Type == (ushort)LlrpParameterType.C1G2InventoryCommand);
+        Equal((byte)0, command.Value.Span[0]);
+        var rfControl = LlrpTlvParameterCodec.DecodeMany(command.Value.Span[1..]).Single();
+        Equal((ushort)LlrpParameterType.C1G2RfControl, rfControl.Type);
+        Equal((ushort)142, BinaryPrimitives.ReadUInt16BigEndian(rfControl.Value.Span));
+        Equal((ushort)20_000, BinaryPrimitives.ReadUInt16BigEndian(rfControl.Value.Span[2..]));
+    }
+
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        plan with { RfModeIdentifier = 999 },
         capabilities));
 }
 
