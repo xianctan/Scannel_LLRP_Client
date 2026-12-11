@@ -20,11 +20,15 @@ public enum LlrpParameterType : ushort
     AiSpec = 183,
     AiSpecStopTrigger = 184,
     InventoryParameterSpec = 186,
+    AccessSpec = 207,
+    AccessSpecStopTrigger = 208,
+    AccessCommand = 209,
     AntennaProperties = 221,
     AntennaConfiguration = 222,
     RfTransmitter = 224,
     RoReportSpec = 237,
     TagReportContentSelector = 238,
+    AccessReportSpec = 239,
     TagReportData = 240,
     EpcData = 241,
     LlrpStatus = 287,
@@ -39,6 +43,10 @@ public enum LlrpParameterType : ushort
     C1G2RfControl = 335,
     C1G2SingulationControl = 336,
     C1G2TagInventoryStateAwareSingulationAction = 337,
+    C1G2TagSpec = 338,
+    C1G2TargetTag = 339,
+    C1G2Read = 341,
+    C1G2ReadOpSpecResult = 349,
     Custom = 1023
 }
 

@@ -10,6 +10,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
 {
     private readonly ILlrpConnection _connection;
     private readonly ConcurrentDictionary<uint, PendingRequest> _pending = new();
+    private readonly ConcurrentDictionary<uint, TaskCompletionSource<TidReadResult>> _pendingTidReads = new();
     private readonly Channel<LlrpMessage> _notifications = Channel.CreateBounded<LlrpMessage>(
         new BoundedChannelOptions(1_024)
         {
@@ -25,6 +26,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
             SingleWriter = true
         });
     private readonly SemaphoreSlim _inventoryGate = new(1, 1);
+    private readonly SemaphoreSlim _accessGate = new(1, 1);
     private readonly HashSet<uint> _activeRoSpecs = [];
     private readonly ConcurrentDictionary<uint, CancellationTokenSource> _timedInventoryCleanup = new();
     private readonly CancellationTokenSource _lifetime = new();
@@ -306,6 +308,65 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         }
     }
 
+    public async Task<TidReadResult> ReadTidAsync(
+        TidReadPlan plan,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (Capabilities is null)
+        {
+            throw new InvalidOperationException("Initialize the reader before reading TID memory.");
+        }
+        if (plan.AntennaId > Capabilities.MaximumAntennas)
+        {
+            throw new ArgumentOutOfRangeException(nameof(plan), "The TID read contains an unsupported antenna ID.");
+        }
+        lock (_activeRoSpecs)
+        {
+            if (_activeRoSpecs.Count == 0 || (plan.RoSpecId != 0 && !_activeRoSpecs.Contains(plan.RoSpecId)))
+            {
+                throw new InvalidOperationException("A matching inventory ROSpec must be active before reading TID memory.");
+            }
+        }
+
+        await _accessGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var completion = new TaskCompletionSource<TidReadResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var added = false;
+        try
+        {
+            if (!_pendingTidReads.TryAdd(plan.AccessSpecId, completion))
+            {
+                throw new InvalidOperationException($"AccessSpec {plan.AccessSpecId} already has a pending TID read.");
+            }
+
+            await ExecuteCommandAsync(
+                LlrpMessageType.AddAccessSpec,
+                LlrpMessageType.AddAccessSpecResponse,
+                LlrpAccessMessageBuilder.BuildAddAccessSpec(plan),
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+            added = true;
+            await ExecuteCommandAsync(
+                LlrpMessageType.EnableAccessSpec,
+                LlrpMessageType.EnableAccessSpecResponse,
+                LlrpAccessMessageBuilder.BuildAccessSpecId(plan.AccessSpecId),
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+
+            return await completion.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _pendingTidReads.TryRemove(plan.AccessSpecId, out _);
+            if (added)
+            {
+                await TryDeleteAccessSpecAsync(plan.AccessSpecId, timeout).ConfigureAwait(false);
+            }
+            _accessGate.Release();
+        }
+    }
+
     public async Task<LlrpMessage> RequestAsync(
         LlrpMessageType type,
         LlrpMessageType expectedResponseType,
@@ -398,9 +459,14 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         {
             pending.Completion.TrySetCanceled();
         }
+        foreach (var pending in _pendingTidReads.Values)
+        {
+            pending.TrySetCanceled();
+        }
 
         _lifetime.Dispose();
         _inventoryGate.Dispose();
+        _accessGate.Dispose();
     }
 
     private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
@@ -420,6 +486,13 @@ public sealed class LlrpReaderSession : IAsyncDisposable
 
                 if (message.Type is LlrpMessageType.RoAccessReport)
                 {
+                    foreach (var result in LlrpTidReadResultDecoder.Decode(message))
+                    {
+                        if (_pendingTidReads.TryGetValue(result.AccessSpecId, out var completion))
+                        {
+                            completion.TrySetResult(result);
+                        }
+                    }
                     foreach (var observation in LlrpTagReportDecoder.Decode(message, DateTimeOffset.UtcNow))
                     {
                         _tagObservations.Writer.TryWrite(observation);
@@ -508,6 +581,23 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         catch
         {
             // Preserve the original setup failure. Reconciliation will clean this ID after reconnect.
+        }
+    }
+
+    private async Task TryDeleteAccessSpecAsync(uint accessSpecId, TimeSpan timeout)
+    {
+        try
+        {
+            await ExecuteCommandAsync(
+                LlrpMessageType.DeleteAccessSpec,
+                LlrpMessageType.DeleteAccessSpecResponse,
+                LlrpAccessMessageBuilder.BuildAccessSpecId(accessSpecId),
+                timeout,
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Operation-count AccessSpecs may already have been deleted by the reader.
         }
     }
 

@@ -32,6 +32,7 @@ var tests = new (string Name, Action Run)[]
     ("Encodes Gen2 session and population controls", EncodesGen2SingulationControls),
     ("Encodes reader-side EPC prefix filters", EncodesEpcPrefixFilters),
     ("Stops and cleans timed inventory", StopsAndCleansTimedInventory),
+    ("Runs a read-only TID access operation", RunsTidReadOperation),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
 };
 
@@ -811,6 +812,76 @@ static void StopsAndCleansTimedInventory()
     }
 }
 
+static void RunsTidReadOperation()
+{
+    const string epc = "300833B2DDD9014000000001";
+    var plan = new TidReadPlan(77, epc, 1, 1001, 9, 0, 4);
+    var accessSpec = LlrpTlvParameterCodec.DecodeMany(
+        LlrpAccessMessageBuilder.BuildAddAccessSpec(plan).Span).Single();
+    Equal((ushort)LlrpParameterType.AccessSpec, accessSpec.Type);
+    Equal((uint)77, BinaryPrimitives.ReadUInt32BigEndian(accessSpec.Value.Span));
+    Equal((ushort)1, BinaryPrimitives.ReadUInt16BigEndian(accessSpec.Value.Span[4..]));
+    Equal((byte)1, accessSpec.Value.Span[6]);
+    Equal((byte)0, accessSpec.Value.Span[7]);
+    Equal((uint)1001, BinaryPrimitives.ReadUInt32BigEndian(accessSpec.Value.Span[8..]));
+
+    var parts = LlrpTlvParameterCodec.DecodeMany(accessSpec.Value.Span[12..]);
+    Equal(3, parts.Count);
+    Equal((ushort)LlrpParameterType.AccessSpecStopTrigger, parts[0].Type);
+    True(parts[0].Value.Span.SequenceEqual(new byte[] { 1, 0, 1 }), "AccessSpec stop trigger differs.");
+    var commandParts = LlrpTlvParameterCodec.DecodeMany(parts[1].Value.Span);
+    var tagSpec = commandParts.Single(parameter => parameter.Type == (ushort)LlrpParameterType.C1G2TagSpec);
+    var target = LlrpTlvParameterCodec.DecodeMany(tagSpec.Value.Span).Single();
+    Equal((byte)0x60, target.Value.Span[0]);
+    Equal((ushort)32, BinaryPrimitives.ReadUInt16BigEndian(target.Value.Span[1..]));
+    Equal((ushort)96, BinaryPrimitives.ReadUInt16BigEndian(target.Value.Span[3..]));
+    True(target.Value.Span.Slice(5, 12).ToArray().All(value => value == 0xFF), "Target mask is not exact.");
+    Equal((ushort)96, BinaryPrimitives.ReadUInt16BigEndian(target.Value.Span[17..]));
+    True(target.Value.Span[19..].SequenceEqual(Convert.FromHexString(epc)), "Target EPC data differs.");
+    var read = commandParts.Single(parameter => parameter.Type == (ushort)LlrpParameterType.C1G2Read);
+    Equal((ushort)9, BinaryPrimitives.ReadUInt16BigEndian(read.Value.Span));
+    Equal((uint)0, BinaryPrimitives.ReadUInt32BigEndian(read.Value.Span[2..]));
+    Equal((byte)0x80, read.Value.Span[6]);
+    Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(read.Value.Span[7..]));
+    Equal((ushort)4, BinaryPrimitives.ReadUInt16BigEndian(read.Value.Span[9..]));
+    Equal((byte)1, parts[2].Value.Span[0]);
+
+    Throws<ArgumentException>(() => LlrpAccessMessageBuilder.BuildAddAccessSpec(plan with { Epc = "ABC" }));
+
+    var decoded = LlrpTidReadResultDecoder.Decode(new LlrpMessage(
+        LlrpVersion.Version1_0_1,
+        LlrpMessageType.RoAccessReport,
+        1,
+        SimulatedLlrpConnection.BuildTidReport()));
+    Equal(1, decoded.Count);
+    Equal((uint)77, decoded[0].AccessSpecId);
+    Equal((ushort)9, decoded[0].OpSpecId);
+    Equal(epc, decoded[0].Epc);
+    Equal(TidReadStatus.Success, decoded[0].Status);
+    Equal("E28068940000502D", decoded[0].Tid);
+
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("access-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StartInventoryAsync(new InventoryPlan(1001, [1]), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        var result = session.ReadTidAsync(plan, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Equal(TidReadStatus.Success, result.Status);
+        Equal("E28068940000502D", result.Tid);
+        var sent = connection.SentMessages.Select(message => message.Type).ToArray();
+        True(sent.Contains(LlrpMessageType.AddAccessSpec), "ADD_ACCESSSPEC was not sent.");
+        True(sent.Contains(LlrpMessageType.EnableAccessSpec), "ENABLE_ACCESSSPEC was not sent.");
+        True(sent.Contains(LlrpMessageType.DeleteAccessSpec), "DELETE_ACCESSSPEC cleanup was not sent.");
+        session.StopInventoryAsync(1001, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
 static void Equal<T>(T expected, T actual)
 {
     if (!EqualityComparer<T>.Default.Equals(expected, actual))
@@ -901,6 +972,9 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
             LlrpMessageType.StopRoSpec => BuildSuccessResponse(message, LlrpMessageType.StopRoSpecResponse),
             LlrpMessageType.DisableRoSpec => BuildSuccessResponse(message, LlrpMessageType.DisableRoSpecResponse),
             LlrpMessageType.DeleteRoSpec => BuildSuccessResponse(message, LlrpMessageType.DeleteRoSpecResponse),
+            LlrpMessageType.AddAccessSpec => BuildSuccessResponse(message, LlrpMessageType.AddAccessSpecResponse),
+            LlrpMessageType.EnableAccessSpec => BuildSuccessResponse(message, LlrpMessageType.EnableAccessSpecResponse),
+            LlrpMessageType.DeleteAccessSpec => BuildSuccessResponse(message, LlrpMessageType.DeleteAccessSpecResponse),
             _ => null
         };
 
@@ -916,6 +990,14 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
                 LlrpMessageType.RoAccessReport,
                 9000,
                 BuildTagReport()));
+        }
+        if (message.Type is LlrpMessageType.EnableAccessSpec)
+        {
+            _responses.Writer.TryWrite(new LlrpMessage(
+                message.Version,
+                LlrpMessageType.RoAccessReport,
+                9001,
+                BuildTidReport()));
         }
 
         return ValueTask.CompletedTask;
@@ -990,6 +1072,28 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
         firstTag.CopyTo(report, 0);
         secondTag.CopyTo(report, firstTag.Length);
         return report;
+    }
+
+    public static byte[] BuildTidReport()
+    {
+        var epc = Convert.FromHexString("300833B2DDD9014000000001");
+        var resultValue = new byte[13];
+        resultValue[0] = 0;
+        BinaryPrimitives.WriteUInt16BigEndian(resultValue.AsSpan(1), 9);
+        BinaryPrimitives.WriteUInt16BigEndian(resultValue.AsSpan(3), 4);
+        Convert.FromHexString("E28068940000502D").CopyTo(resultValue, 5);
+        var readResult = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.C1G2ReadOpSpecResult,
+            resultValue));
+        var inner = new byte[13 + 5 + readResult.Length];
+        inner[0] = 0x8D;
+        epc.CopyTo(inner, 1);
+        inner[13] = 0x90;
+        BinaryPrimitives.WriteUInt32BigEndian(inner.AsSpan(14), 77);
+        readResult.CopyTo(inner, 18);
+        return LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+            (ushort)LlrpParameterType.TagReportData,
+            inner));
     }
 
     private static byte[] BuildCapabilitiesResponse()

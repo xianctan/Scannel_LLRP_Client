@@ -15,6 +15,7 @@ An early implementation of a vendor-neutral UHF RFID reader service. The core ta
 - Standards-based ROSpec add/enable/start and stop/disable/delete lifecycle
 - Per-antenna transmit power, Gen2 RF mode, session, population, and reader-side EPC-prefix filtering
 - Continuous or duration-triggered inventory with automatic ROSpec cleanup
+- Read-only, exact-EPC TID access with bounded AccessSpec cleanup
 - EPC-96 and variable-length EPC tag-report decoding
 - Bounded normalized tag-observation stream
 - Automatic inventory cleanup during application shutdown
@@ -93,6 +94,18 @@ Stop inventory and remove only the application-owned ROSpec:
 ```sh
 curl -X DELETE http://localhost:5000/api/readers/loading-dock-1/inventory/1001
 ```
+
+Read the first two TID words for an EPC while inventory is active:
+
+```sh
+curl -X POST http://localhost:5000/api/readers/loading-dock-1/tid/read \
+  -H 'Content-Type: application/json' \
+  -d '{"accessSpecId":2001,"epc":"300833B2DDD9014000000001","roSpecId":1001,"wordCount":2}'
+```
+
+The TID operation is read-only. It targets an exact EPC, executes once, and cleans up its AccessSpec
+after success, tag error, cancellation, or timeout. Two words are used by default because some readers
+do not support the Gen2 `WordCount=0` read-to-end behavior.
 
 ## Design rule
 

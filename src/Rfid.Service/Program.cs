@@ -191,6 +191,50 @@ app.MapDelete("/api/readers/{readerId}/inventory/{roSpecId}", async (
     }
 });
 
+app.MapPost("/api/readers/{readerId}/tid/read", async (
+    string readerId,
+    ReadTidRequest request,
+    ReaderSessionRegistry registry,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var session = registry.GetSession(readerId);
+        var result = await session.ReadTidAsync(
+            new TidReadPlan(
+                request.AccessSpecId,
+                request.Epc,
+                request.AntennaId,
+                request.RoSpecId,
+                request.OpSpecId,
+                request.WordPointer,
+                request.WordCount),
+            TimeSpan.FromSeconds(5),
+            cancellationToken);
+        return Results.Ok(result);
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+    catch (TimeoutException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status504GatewayTimeout);
+    }
+    catch (LlrpProtocolException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
 app.MapGet("/api/readers/{readerId}/tags", async (
     string readerId,
     ReaderSessionRegistry registry,
@@ -233,6 +277,14 @@ public sealed record StartInventoryRequest(
     Gen2SingulationSettings? Singulation = null,
     Gen2EpcFilter? EpcFilter = null,
     uint? DurationMilliseconds = null);
+public sealed record ReadTidRequest(
+    uint AccessSpecId,
+    string Epc,
+    ushort AntennaId = 0,
+    uint RoSpecId = 0,
+    ushort OpSpecId = 1,
+    ushort WordPointer = 0,
+    ushort WordCount = 2);
 
 public sealed class ReaderSessionRegistry : IAsyncDisposable
 {
