@@ -321,8 +321,7 @@ function App() {
   }
 
   const visibleTags = [...tags.values()]
-    .filter((tag) => tag.epc.toLowerCase().includes(search.trim().toLowerCase()))
-    .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt));
+    .filter((tag) => tag.epc.toLowerCase().includes(search.trim().toLowerCase()));
   const totalReads = [...tags.values()].reduce((sum, tag) => sum + tag.totalReads, 0);
 
   return (
