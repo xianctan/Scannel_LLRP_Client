@@ -31,6 +31,21 @@ public static class LlrpReaderCapabilitiesDecoder
             ?? throw new LlrpProtocolException("Reader did not return GeneralDeviceCapabilities.");
 
         var capabilities = DecodeGeneralDeviceCapabilities(general);
+        var llrp = parameters.FirstOrDefault(parameter =>
+            parameter.Type == (ushort)LlrpParameterType.LlrpCapabilities);
+        if (llrp is not null)
+        {
+            if (llrp.Value.IsEmpty)
+            {
+                throw new LlrpProtocolException("LLRPCapabilities is missing its flags field.");
+            }
+
+            capabilities = capabilities with
+            {
+                CanDoTagInventoryStateAwareSingulation = (llrp.Value.Span[0] & 0x10) != 0
+            };
+        }
+
         var regulatory = parameters.FirstOrDefault(parameter =>
             parameter.Type == (ushort)LlrpParameterType.RegulatoryCapabilities);
 

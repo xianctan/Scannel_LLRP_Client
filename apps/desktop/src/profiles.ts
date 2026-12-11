@@ -11,6 +11,7 @@ export interface ReaderProfile {
   rfModeIdentifier?: number | null;
   gen2Session?: number | null;
   tagPopulation?: number;
+  gen2Target?: number | null;
 }
 
 export function loadProfiles(): ReaderProfile[] {

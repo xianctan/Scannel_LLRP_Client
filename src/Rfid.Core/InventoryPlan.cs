@@ -20,5 +20,12 @@ public sealed record InventoryAntennaPowerSetting(
 public sealed record Gen2SingulationSettings(
     byte Session,
     ushort TagPopulation,
-    uint TagTransitTimeMilliseconds = 0);
+    uint TagTransitTimeMilliseconds = 0,
+    Gen2InventoryTarget? Target = null);
+
+public enum Gen2InventoryTarget : byte
+{
+    A = 0,
+    B = 1
+}
 

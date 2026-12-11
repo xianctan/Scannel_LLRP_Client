@@ -27,6 +27,7 @@ function App() {
   const [rfModeIdentifier, setRfModeIdentifier] = useState<number | null>(null);
   const [gen2Session, setGen2Session] = useState<number | null>(null);
   const [tagPopulation, setTagPopulation] = useState(32);
+  const [gen2Target, setGen2Target] = useState<number | null>(null);
   const readsSinceSample = useRef(0);
   const streamController = useRef<AbortController | null>(null);
 
@@ -120,6 +121,7 @@ function App() {
     setRfModeIdentifier(profile.rfModeIdentifier ?? null);
     setGen2Session(profile.gen2Session ?? null);
     setTagPopulation(profile.tagPopulation ?? 32);
+    setGen2Target(profile.gen2Target ?? null);
   }
 
   function persistProfile(
@@ -129,6 +131,7 @@ function App() {
     modeIdentifier = rfModeIdentifier,
     session = gen2Session,
     population = tagPopulation,
+    target = gen2Target,
   ) {
     setProfiles(saveProfile({
       readerId,
@@ -140,6 +143,7 @@ function App() {
       rfModeIdentifier: modeIdentifier,
       gen2Session: session,
       tagPopulation: population,
+      gen2Target: target,
     }));
   }
 
@@ -195,10 +199,14 @@ function App() {
       const validModeIdentifier = rfModeIdentifier !== null && advertisedModes.has(rfModeIdentifier)
         ? rfModeIdentifier
         : null;
+      const validTarget = snapshot.capabilities?.canDoTagInventoryStateAwareSingulation
+        ? gen2Target
+        : null;
       setSelectedAntennas(antennas);
       setAntennaPowerIndices(validPowerIndices);
       setRfModeIdentifier(validModeIdentifier);
-      persistProfile(count, antennas, validPowerIndices, validModeIdentifier);
+      setGen2Target(validTarget);
+      persistProfile(count, antennas, validPowerIndices, validModeIdentifier, gen2Session, tagPopulation, validTarget);
     });
   }
 
@@ -235,6 +243,7 @@ function App() {
           session: gen2Session,
           tagPopulation,
           tagTransitTimeMilliseconds: 0,
+          target: gen2Target,
         },
       );
       setReader(snapshot);
@@ -424,6 +433,20 @@ function App() {
                   disabled={inventoryRunning || gen2Session === null}
                 />
                 <small>{gen2Session === null ? "Enable a session to override the reader" : "Estimated tags in the antenna field"}</small>
+              </div>
+              <div>
+                <span>GEN2 TARGET</span>
+                <select
+                  className="power-select"
+                  value={gen2Target ?? ""}
+                  onChange={(event) => setGen2Target(event.target.value === "" ? null : Number(event.target.value))}
+                  disabled={inventoryRunning || gen2Session === null || !reader?.capabilities?.canDoTagInventoryStateAwareSingulation}
+                >
+                  <option value="">Reader managed</option>
+                  <option value={0}>State A</option>
+                  <option value={1}>State B</option>
+                </select>
+                <small>{reader?.capabilities?.canDoTagInventoryStateAwareSingulation ? "Inventory only tags in the selected state" : "Not supported by this reader"}</small>
               </div>
             </div>
             {rfModes.length > 0 && (

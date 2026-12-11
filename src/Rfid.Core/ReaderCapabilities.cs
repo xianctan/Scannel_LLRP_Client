@@ -9,7 +9,8 @@ public sealed record ReaderCapabilities(
     bool HasUtcClock,
     ushort? GpiCount,
     ushort? GpoCount,
-    ReaderRegulatoryCapabilities? Regulatory = null);
+    ReaderRegulatoryCapabilities? Regulatory = null,
+    bool CanDoTagInventoryStateAwareSingulation = false);
 
 public sealed record ReaderRegulatoryCapabilities(
     ushort CountryCode,

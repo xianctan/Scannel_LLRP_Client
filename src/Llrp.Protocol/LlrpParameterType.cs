@@ -35,6 +35,7 @@ public enum LlrpParameterType : ushort
     C1G2InventoryCommand = 330,
     C1G2RfControl = 335,
     C1G2SingulationControl = 336,
+    C1G2TagInventoryStateAwareSingulationAction = 337,
     Custom = 1023
 }
 

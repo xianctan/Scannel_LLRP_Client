@@ -138,6 +138,21 @@ public static class LlrpInventoryMessageBuilder
                 "The Gen2 session must be between S0 and S3.");
         }
 
+        if (plan.Singulation?.Target is { } target)
+        {
+            if (!Enum.IsDefined(target))
+            {
+                throw new ArgumentOutOfRangeException(nameof(plan), target, "The Gen2 target must be A or B.");
+            }
+
+            if (capabilities?.CanDoTagInventoryStateAwareSingulation is not true)
+            {
+                throw new ArgumentException(
+                    "The reader did not advertise state-aware Gen2 singulation support.",
+                    nameof(capabilities));
+            }
+        }
+
         ReaderRfMode? rfMode = null;
         if (plan.RfModeIdentifier is not null)
         {
@@ -233,20 +248,30 @@ public static class LlrpInventoryMessageBuilder
 
                 if (plan.Singulation is { } singulation)
                 {
-                    var singulationValue = new byte[7];
-                    singulationValue[0] = (byte)(singulation.Session << 6);
-                    BinaryPrimitives.WriteUInt16BigEndian(singulationValue.AsSpan(1), singulation.TagPopulation);
+                    var singulationFixed = new byte[7];
+                    singulationFixed[0] = (byte)(singulation.Session << 6);
+                    BinaryPrimitives.WriteUInt16BigEndian(singulationFixed.AsSpan(1), singulation.TagPopulation);
                     BinaryPrimitives.WriteUInt32BigEndian(
-                        singulationValue.AsSpan(3),
+                        singulationFixed.AsSpan(3),
                         singulation.TagTransitTimeMilliseconds);
+
+                    ReadOnlyMemory<byte> stateAwareAction = ReadOnlyMemory<byte>.Empty;
+                    if (singulation.Target is { } target)
+                    {
+                        var action = (byte)(0x20 | (target == Gen2InventoryTarget.B ? 0x80 : 0));
+                        stateAwareAction = EncodeTlv(
+                            (ushort)LlrpParameterType.C1G2TagInventoryStateAwareSingulationAction,
+                            new[] { action });
+                    }
+
                     commandParts.Add(EncodeTlv(
                         (ushort)LlrpParameterType.C1G2SingulationControl,
-                        singulationValue));
+                        Concat(singulationFixed, stateAwareAction)));
                 }
 
                 var commandParameters = Concat(commandParts.ToArray());
                 var inventoryCommandValue = new byte[1 + commandParameters.Length];
-                inventoryCommandValue[0] = 0; // TagInventoryStateAware is false.
+                inventoryCommandValue[0] = plan.Singulation?.Target is null ? (byte)0 : (byte)0x80;
                 commandParameters.CopyTo(inventoryCommandValue, 1);
                 antennaParts.Add(EncodeTlv(
                     (ushort)LlrpParameterType.C1G2InventoryCommand,

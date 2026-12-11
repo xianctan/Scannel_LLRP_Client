@@ -25,6 +25,7 @@ export interface ReaderCapabilities {
   gpiCount: number | null;
   gpoCount: number | null;
   regulatory: ReaderRegulatoryCapabilities | null;
+  canDoTagInventoryStateAwareSingulation: boolean;
 }
 
 export interface ReaderRegulatoryCapabilities {
@@ -117,6 +118,7 @@ export interface Gen2SingulationSettings {
   session: number;
   tagPopulation: number;
   tagTransitTimeMilliseconds: number;
+  target: number | null;
 }
 
 async function responseError(response: Response): Promise<Error> {

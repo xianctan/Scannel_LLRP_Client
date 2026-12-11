@@ -163,9 +163,15 @@ static void DecodesImpinjGeneralDeviceCapabilities()
     var general = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
         (ushort)LlrpParameterType.GeneralDeviceCapabilities,
         generalValue));
-    var payload = new byte[status.Length + general.Length];
+    var llrpValue = new byte[19];
+    llrpValue[0] = 0x10;
+    var llrp = LlrpTlvParameterCodec.Encode(new LlrpTlvParameter(
+        (ushort)LlrpParameterType.LlrpCapabilities,
+        llrpValue));
+    var payload = new byte[status.Length + general.Length + llrp.Length];
     status.CopyTo(payload, 0);
     general.CopyTo(payload, status.Length);
+    llrp.CopyTo(payload, status.Length + general.Length);
 
     var capabilities = LlrpReaderCapabilitiesDecoder.Decode(new LlrpMessage(
         LlrpVersion.Version1_1,
@@ -179,6 +185,7 @@ static void DecodesImpinjGeneralDeviceCapabilities()
     Equal("8.2.2+git.0c67d7da-build.2917", capabilities.FirmwareVersion);
     True(!capabilities.CanSetAntennaProperties, "Unexpected antenna-properties capability.");
     True(capabilities.HasUtcClock, "Expected UTC clock capability.");
+    True(capabilities.CanDoTagInventoryStateAwareSingulation, "Expected state-aware singulation capability.");
 }
 
 static void DecodesRegulatoryRfCapabilities()
@@ -688,6 +695,29 @@ static void EncodesGen2SingulationControls()
 
     Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
         plan with { Singulation = new Gen2SingulationSettings(4, 400) }));
+
+    var stateAwareCapabilities = new ReaderCapabilities(
+        0, 0, "test", 2, false, false, null, null,
+        CanDoTagInventoryStateAwareSingulation: true);
+    var targetPlan = plan with
+    {
+        Singulation = new Gen2SingulationSettings(2, 32, Target: Gen2InventoryTarget.B)
+    };
+    var targetRoSpec = LlrpTlvParameterCodec.DecodeMany(
+        LlrpInventoryMessageBuilder.BuildAddRoSpec(targetPlan, stateAwareCapabilities).Span).Single();
+    var targetAiSpec = LlrpTlvParameterCodec.DecodeMany(targetRoSpec.Value.Span[6..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+    var targetInventory = LlrpTlvParameterCodec.DecodeMany(targetAiSpec.Value.Span[inventoryOffset..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.InventoryParameterSpec);
+    var targetConfiguration = LlrpTlvParameterCodec.DecodeMany(targetInventory.Value.Span[3..]).First();
+    var targetCommand = LlrpTlvParameterCodec.DecodeMany(targetConfiguration.Value.Span[2..]).Single();
+    Equal((byte)0x80, targetCommand.Value.Span[0]);
+    var targetSingulation = LlrpTlvParameterCodec.DecodeMany(targetCommand.Value.Span[1..]).Single();
+    var action = LlrpTlvParameterCodec.DecodeMany(targetSingulation.Value.Span[7..]).Single();
+    Equal((ushort)LlrpParameterType.C1G2TagInventoryStateAwareSingulationAction, action.Type);
+    Equal((byte)0xA0, action.Value.Span[0]);
+
+    Throws<ArgumentException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(targetPlan));
 }
 
 static void Equal<T>(T expected, T actual)
