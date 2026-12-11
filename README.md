@@ -14,6 +14,7 @@ An early implementation of a vendor-neutral UHF RFID reader service. The core ta
 - Generic TLV parameter framing with unknown-parameter preservation
 - Standards-based ROSpec add/enable/start and stop/disable/delete lifecycle
 - Per-antenna transmit power, Gen2 RF mode, session, population, and reader-side EPC-prefix filtering
+- Continuous or duration-triggered inventory with automatic ROSpec cleanup
 - EPC-96 and variable-length EPC tag-report decoding
 - Bounded normalized tag-observation stream
 - Automatic inventory cleanup during application shutdown

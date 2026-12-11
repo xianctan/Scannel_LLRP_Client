@@ -31,6 +31,7 @@ var tests = new (string Name, Action Run)[]
     ("Encodes only advertised Gen2 RF modes", EncodesAdvertisedGen2RfMode),
     ("Encodes Gen2 session and population controls", EncodesGen2SingulationControls),
     ("Encodes reader-side EPC prefix filters", EncodesEpcPrefixFilters),
+    ("Stops and cleans timed inventory", StopsAndCleansTimedInventory),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
 };
 
@@ -770,6 +771,44 @@ static void EncodesEpcPrefixFilters()
     Throws<ArgumentException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
         plan with { Singulation = new Gen2SingulationSettings(2, 32, Target: Gen2InventoryTarget.A) },
         stateAwareCapabilities));
+}
+
+static void StopsAndCleansTimedInventory()
+{
+    var plan = new InventoryPlan(9009, [1], DurationMilliseconds: 5_000);
+    var roSpec = LlrpTlvParameterCodec.DecodeMany(
+        LlrpInventoryMessageBuilder.BuildAddRoSpec(plan).Span).Single();
+    var boundary = LlrpTlvParameterCodec.DecodeMany(roSpec.Value.Span[6..])
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.RoBoundarySpec);
+    var stopTrigger = LlrpTlvParameterCodec.DecodeMany(boundary.Value.Span)
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.RoSpecStopTrigger);
+    Equal((byte)1, stopTrigger.Value.Span[0]);
+    Equal((uint)5_000, BinaryPrimitives.ReadUInt32BigEndian(stopTrigger.Value.Span[1..]));
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        plan with { DurationMilliseconds = 0 }));
+
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("timed-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StartInventoryAsync(
+            plan with { DurationMilliseconds = 25 },
+            TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+
+        True(
+            SpinWait.SpinUntil(() => session.ActiveRoSpecIds.Count == 0, TimeSpan.FromSeconds(2)),
+            "Timed inventory was not cleaned up.");
+        var inventoryCommands = connection.SentMessages.Select(message => message.Type).ToArray();
+        True(!inventoryCommands.Contains(LlrpMessageType.StopRoSpec), "Timed cleanup must not send STOP_ROSPEC.");
+        True(inventoryCommands.Contains(LlrpMessageType.DisableRoSpec), "Timed cleanup did not disable the ROSpec.");
+        True(inventoryCommands.Contains(LlrpMessageType.DeleteRoSpec), "Timed cleanup did not delete the ROSpec.");
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
 }
 
 static void Equal<T>(T expected, T actual)

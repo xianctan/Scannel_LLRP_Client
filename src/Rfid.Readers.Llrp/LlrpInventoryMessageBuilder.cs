@@ -15,7 +15,13 @@ public static class LlrpInventoryMessageBuilder
         Validate(plan);
 
         var startTrigger = EncodeTlv((ushort)LlrpParameterType.RoSpecStartTrigger, new byte[] { 0 });
-        var stopTrigger = EncodeTlv((ushort)LlrpParameterType.RoSpecStopTrigger, new byte[5]);
+        var stopTriggerValue = new byte[5];
+        if (plan.DurationMilliseconds is { } duration)
+        {
+            stopTriggerValue[0] = 1;
+            BinaryPrimitives.WriteUInt32BigEndian(stopTriggerValue.AsSpan(1), duration);
+        }
+        var stopTrigger = EncodeTlv((ushort)LlrpParameterType.RoSpecStopTrigger, stopTriggerValue);
         var boundary = EncodeTlv(
             (ushort)LlrpParameterType.RoBoundarySpec,
             Concat(startTrigger, stopTrigger));
@@ -85,6 +91,11 @@ public static class LlrpInventoryMessageBuilder
         if (plan.EffectiveAntennaIds.Count > ushort.MaxValue)
         {
             throw new ArgumentOutOfRangeException(nameof(plan), "Too many antenna IDs were supplied.");
+        }
+
+        if (plan.DurationMilliseconds == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(plan), "A timed inventory duration must be greater than zero.");
         }
     }
 

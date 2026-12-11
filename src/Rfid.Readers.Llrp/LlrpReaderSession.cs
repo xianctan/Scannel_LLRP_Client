@@ -26,6 +26,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         });
     private readonly SemaphoreSlim _inventoryGate = new(1, 1);
     private readonly HashSet<uint> _activeRoSpecs = [];
+    private readonly ConcurrentDictionary<uint, CancellationTokenSource> _timedInventoryCleanup = new();
     private readonly CancellationTokenSource _lifetime = new();
     private ReaderRoSpec[] _configuredRoSpecs = [];
     private ReaderAntennaProperties[] _antennaProperties = [];
@@ -237,6 +238,11 @@ public sealed class LlrpReaderSession : IAsyncDisposable
             {
                 _activeRoSpecs.Add(plan.RoSpecId);
             }
+
+            if (plan.DurationMilliseconds is { } duration)
+            {
+                ScheduleTimedInventoryCleanup(plan.RoSpecId, duration, timeout);
+            }
         }
         catch
         {
@@ -261,6 +267,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         await _inventoryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            CancelTimedInventoryCleanup(roSpecId);
             lock (_activeRoSpecs)
             {
                 if (!_activeRoSpecs.Contains(roSpecId))
@@ -501,6 +508,88 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         catch
         {
             // Preserve the original setup failure. Reconciliation will clean this ID after reconnect.
+        }
+    }
+
+    private void ScheduleTimedInventoryCleanup(uint roSpecId, uint durationMilliseconds, TimeSpan timeout)
+    {
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        if (!_timedInventoryCleanup.TryAdd(roSpecId, cancellation))
+        {
+            cancellation.Dispose();
+            throw new InvalidOperationException($"ROSpec {roSpecId} already has a cleanup timer.");
+        }
+
+        _ = CleanupTimedInventoryAsync(roSpecId, durationMilliseconds, timeout, cancellation.Token);
+    }
+
+    private async Task CleanupTimedInventoryAsync(
+        uint roSpecId,
+        uint durationMilliseconds,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(durationMilliseconds + 100d), cancellationToken)
+                .ConfigureAwait(false);
+            await _inventoryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                lock (_activeRoSpecs)
+                {
+                    if (!_activeRoSpecs.Contains(roSpecId))
+                    {
+                        return;
+                    }
+                }
+
+                await ExecuteRoSpecIdCommandAsync(
+                    LlrpMessageType.DisableRoSpec,
+                    LlrpMessageType.DisableRoSpecResponse,
+                    roSpecId,
+                    timeout,
+                    cancellationToken).ConfigureAwait(false);
+                await ExecuteRoSpecIdCommandAsync(
+                    LlrpMessageType.DeleteRoSpec,
+                    LlrpMessageType.DeleteRoSpecResponse,
+                    roSpecId,
+                    timeout,
+                    cancellationToken).ConfigureAwait(false);
+
+                lock (_activeRoSpecs)
+                {
+                    _activeRoSpecs.Remove(roSpecId);
+                }
+                _configuredRoSpecs = _configuredRoSpecs.Where(roSpec => roSpec.Id != roSpecId).ToArray();
+            }
+            finally
+            {
+                _inventoryGate.Release();
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            // Keep the ROSpec tracked so manual stop or session disposal can retry cleanup.
+        }
+        finally
+        {
+            if (_timedInventoryCleanup.TryRemove(roSpecId, out var cancellation))
+            {
+                cancellation.Dispose();
+            }
+        }
+    }
+
+    private void CancelTimedInventoryCleanup(uint roSpecId)
+    {
+        if (_timedInventoryCleanup.TryRemove(roSpecId, out var cancellation))
+        {
+            cancellation.Cancel();
+            cancellation.Dispose();
         }
     }
 

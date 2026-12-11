@@ -8,7 +8,8 @@ public sealed record InventoryPlan(
     IReadOnlyList<InventoryAntennaPowerSetting>? AntennaPowerSettings = null,
     uint? RfModeIdentifier = null,
     Gen2SingulationSettings? Singulation = null,
-    Gen2EpcFilter? EpcFilter = null)
+    Gen2EpcFilter? EpcFilter = null,
+    uint? DurationMilliseconds = null)
 {
     public IReadOnlyList<ushort> EffectiveAntennaIds =>
         AntennaIds is { Count: > 0 } ? AntennaIds : [0];

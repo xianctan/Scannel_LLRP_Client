@@ -14,6 +14,7 @@ export interface ReaderProfile {
   gen2Target?: number | null;
   epcPrefix?: string;
   includeMatchingEpcs?: boolean;
+  inventoryDurationSeconds?: number | null;
 }
 
 export function loadProfiles(): ReaderProfile[] {

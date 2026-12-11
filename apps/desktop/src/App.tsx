@@ -30,6 +30,7 @@ function App() {
   const [gen2Target, setGen2Target] = useState<number | null>(null);
   const [epcPrefix, setEpcPrefix] = useState("");
   const [includeMatchingEpcs, setIncludeMatchingEpcs] = useState(true);
+  const [inventoryDurationSeconds, setInventoryDurationSeconds] = useState<number | null>(null);
   const readsSinceSample = useRef(0);
   const streamController = useRef<AbortController | null>(null);
 
@@ -95,9 +96,9 @@ function App() {
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
+    const timer = window.setInterval(() => void refresh(), inventoryRunning ? 1000 : 5000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, inventoryRunning]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -108,6 +109,14 @@ function App() {
   }, []);
 
   useEffect(() => () => streamController.current?.abort(), []);
+
+  useEffect(() => {
+    if (connected && activeRoSpecId === undefined && streamController.current) {
+      streamController.current.abort();
+      streamController.current = null;
+      setReadRate(0);
+    }
+  }, [connected, activeRoSpecId]);
 
   function reportError(value: unknown) {
     setError(value instanceof Error ? value.message : String(value));
@@ -126,6 +135,7 @@ function App() {
     setGen2Target(profile.gen2Target ?? null);
     setEpcPrefix(profile.epcPrefix ?? "");
     setIncludeMatchingEpcs(profile.includeMatchingEpcs ?? true);
+    setInventoryDurationSeconds(profile.inventoryDurationSeconds ?? null);
   }
 
   function persistProfile(
@@ -138,6 +148,7 @@ function App() {
     target = gen2Target,
     prefix = epcPrefix,
     includeMatches = includeMatchingEpcs,
+    durationSeconds = inventoryDurationSeconds,
   ) {
     setProfiles(saveProfile({
       readerId,
@@ -152,6 +163,7 @@ function App() {
       gen2Target: target,
       epcPrefix: prefix,
       includeMatchingEpcs: includeMatches,
+      inventoryDurationSeconds: durationSeconds,
     }));
   }
 
@@ -214,7 +226,7 @@ function App() {
       setAntennaPowerIndices(validPowerIndices);
       setRfModeIdentifier(validModeIdentifier);
       setGen2Target(validTarget);
-      persistProfile(count, antennas, validPowerIndices, validModeIdentifier, gen2Session, tagPopulation, validTarget, epcPrefix, includeMatchingEpcs);
+      persistProfile(count, antennas, validPowerIndices, validModeIdentifier, gen2Session, tagPopulation, validTarget, epcPrefix, includeMatchingEpcs, inventoryDurationSeconds);
     });
   }
 
@@ -261,6 +273,7 @@ function App() {
           target: gen2Target,
         },
         normalizedPrefix ? { prefixHex: normalizedPrefix, includeMatches: includeMatchingEpcs } : null,
+        inventoryDurationSeconds === null ? null : inventoryDurationSeconds * 1000,
       );
       setReader(snapshot);
       persistProfile();
@@ -487,6 +500,22 @@ function App() {
                   <option value="exclude">Exclude matches</option>
                 </select>
                 <small>Applied by the reader before tag reports are sent</small>
+              </div>
+              <div>
+                <span>INVENTORY DURATION</span>
+                <select
+                  className="power-select"
+                  value={inventoryDurationSeconds ?? ""}
+                  onChange={(event) => setInventoryDurationSeconds(event.target.value === "" ? null : Number(event.target.value))}
+                  disabled={inventoryRunning}
+                >
+                  <option value="">Continuous</option>
+                  <option value={5}>5 seconds</option>
+                  <option value={10}>10 seconds</option>
+                  <option value={30}>30 seconds</option>
+                  <option value={60}>60 seconds</option>
+                </select>
+                <small>Reader stops automatically; the ROSpec is then removed</small>
               </div>
             </div>
             {rfModes.length > 0 && (

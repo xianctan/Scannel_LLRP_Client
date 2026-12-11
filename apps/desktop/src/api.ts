@@ -175,11 +175,12 @@ export class RfidApi {
     rfModeIdentifier: number | null,
     singulation: Gen2SingulationSettings | null,
     epcFilter: Gen2EpcFilter | null,
+    durationMilliseconds: number | null,
   ): Promise<ReaderSnapshot> {
     const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings, rfModeIdentifier, singulation, epcFilter }),
+      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings, rfModeIdentifier, singulation, epcFilter, durationMilliseconds }),
     });
     if (!response.ok) throw await responseError(response);
     return response.json();
