@@ -83,6 +83,10 @@ app.MapPost("/api/readers/{readerId}/connect", async (
     {
         return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
     }
+    catch (IOException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
     catch (TimeoutException exception)
     {
         return Results.Problem(exception.Message, statusCode: StatusCodes.Status504GatewayTimeout);
