@@ -14,7 +14,7 @@ public static class LlrpInventoryMessageBuilder
     {
         Validate(plan);
 
-        var startTrigger = EncodeTlv((ushort)LlrpParameterType.RoSpecStartTrigger, new byte[] { 0 });
+        var startTrigger = BuildStartTrigger(plan);
         var stopTriggerValue = new byte[5];
         if (plan.DurationMilliseconds is { } duration)
         {
@@ -26,7 +26,7 @@ public static class LlrpInventoryMessageBuilder
             (ushort)LlrpParameterType.RoBoundarySpec,
             Concat(startTrigger, stopTrigger));
 
-        var aiStopTrigger = EncodeTlv((ushort)LlrpParameterType.AiSpecStopTrigger, new byte[5]);
+        var aiStopTrigger = BuildAiStopTrigger(plan.AiStop);
         var antennaConfigurations = BuildAntennaConfigurations(plan, capabilities);
         var inventoryParameterValue = new byte[3 + antennaConfigurations.Length];
         BinaryPrimitives.WriteUInt16BigEndian(inventoryParameterValue, 1);
@@ -53,7 +53,7 @@ public static class LlrpInventoryMessageBuilder
         BinaryPrimitives.WriteUInt16BigEndian(selectorValue, 0x9780);
         var selector = EncodeTlv((ushort)LlrpParameterType.TagReportContentSelector, selectorValue);
         var reportFixed = new byte[3];
-        reportFixed[0] = 1; // Upon N TagReportData parameters or end of AISpec.
+        reportFixed[0] = (byte)plan.ReportTrigger;
         BinaryPrimitives.WriteUInt16BigEndian(reportFixed.AsSpan(1), plan.ReportEveryTags);
         var report = EncodeTlv(
             (ushort)LlrpParameterType.RoReportSpec,
@@ -66,6 +66,49 @@ public static class LlrpInventoryMessageBuilder
         return EncodeTlv(
             (ushort)LlrpParameterType.RoSpec,
             Concat(roSpecFixed, boundary, aiSpec, report));
+    }
+
+    private static byte[] BuildStartTrigger(InventoryPlan plan)
+    {
+        if (plan.PeriodicStart is not { } periodic)
+        {
+            return EncodeTlv((ushort)LlrpParameterType.RoSpecStartTrigger, new byte[] { 0 });
+        }
+
+        var value = new byte[8];
+        BinaryPrimitives.WriteUInt32BigEndian(value, periodic.OffsetMilliseconds);
+        BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(4), periodic.PeriodMilliseconds);
+        var periodicValue = EncodeTlv((ushort)LlrpParameterType.PeriodicTriggerValue, value);
+        return EncodeTlv(
+            (ushort)LlrpParameterType.RoSpecStartTrigger,
+            Concat(new byte[] { 2 }, periodicValue));
+    }
+
+    private static byte[] BuildAiStopTrigger(AiSpecStop? stop)
+    {
+        if (stop is null)
+        {
+            return EncodeTlv((ushort)LlrpParameterType.AiSpecStopTrigger, new byte[5]);
+        }
+
+        var fixedPart = new byte[5];
+        fixedPart[0] = (byte)stop.Kind;
+        if (stop.Kind == AiSpecStopKind.Duration)
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(fixedPart.AsSpan(1), stop.DurationMilliseconds);
+            return EncodeTlv((ushort)LlrpParameterType.AiSpecStopTrigger, fixedPart);
+        }
+
+        var observation = stop.TagObservation!;
+        var value = new byte[12];
+        value[0] = (byte)observation.Kind;
+        BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(2), observation.NumberOfTags);
+        BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(4), observation.NumberOfAttempts);
+        BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(6), observation.IdleMilliseconds);
+        BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(8), observation.TimeoutMilliseconds);
+        return EncodeTlv(
+            (ushort)LlrpParameterType.AiSpecStopTrigger,
+            Concat(fixedPart, EncodeTlv((ushort)LlrpParameterType.TagObservationTrigger, value)));
     }
 
     public static ReadOnlyMemory<byte> BuildRoSpecId(uint roSpecId)
@@ -96,6 +139,55 @@ public static class LlrpInventoryMessageBuilder
         if (plan.DurationMilliseconds == 0)
         {
             throw new ArgumentOutOfRangeException(nameof(plan), "A timed inventory duration must be greater than zero.");
+        }
+
+        if (plan.PeriodicStart is { PeriodMilliseconds: 0 })
+        {
+            throw new ArgumentOutOfRangeException(nameof(plan), "A periodic start needs a period greater than zero.");
+        }
+
+        if (!Enum.IsDefined(plan.ReportTrigger))
+        {
+            throw new ArgumentOutOfRangeException(nameof(plan), "Unknown report trigger.");
+        }
+
+        ValidateAiStop(plan.AiStop);
+    }
+
+    private static void ValidateAiStop(AiSpecStop? stop)
+    {
+        if (stop is null)
+        {
+            return;
+        }
+
+        switch (stop.Kind)
+        {
+            case AiSpecStopKind.Duration:
+                if (stop.DurationMilliseconds == 0 || stop.TagObservation is not null)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(stop), "An AISpec duration needs milliseconds greater than zero and no tag observation.");
+                }
+
+                break;
+            case AiSpecStopKind.TagObservation:
+                var observation = stop.TagObservation
+                    ?? throw new ArgumentOutOfRangeException(nameof(stop), "A tag-observation stop needs its parameters.");
+                var enough = observation.Kind switch
+                {
+                    TagObservationKind.NTagsOrTimeout => observation.NumberOfTags > 0,
+                    TagObservationKind.IdleTimeOrTimeout => observation.IdleMilliseconds > 0,
+                    TagObservationKind.NAttemptsOrTimeout => observation.NumberOfAttempts > 0,
+                    _ => false
+                };
+                if (!enough)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(stop), "The tag-observation stop does not say how many tags, how long a quiet time, or how many attempts.");
+                }
+
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(stop), "Unknown AISpec stop kind.");
         }
     }
 

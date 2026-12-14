@@ -229,12 +229,15 @@ public sealed class LlrpReaderSession : IAsyncDisposable
                 plan.RoSpecId,
                 timeout,
                 cancellationToken).ConfigureAwait(false);
-            await ExecuteRoSpecIdCommandAsync(
-                LlrpMessageType.StartRoSpec,
-                LlrpMessageType.StartRoSpecResponse,
-                plan.RoSpecId,
-                timeout,
-                cancellationToken).ConfigureAwait(false);
+            if (plan.PeriodicStart is null)
+            {
+                await ExecuteRoSpecIdCommandAsync(
+                    LlrpMessageType.StartRoSpec,
+                    LlrpMessageType.StartRoSpecResponse,
+                    plan.RoSpecId,
+                    timeout,
+                    cancellationToken).ConfigureAwait(false);
+            }
 
             lock (_activeRoSpecs)
             {
@@ -278,12 +281,21 @@ public sealed class LlrpReaderSession : IAsyncDisposable
                 }
             }
 
-            await ExecuteRoSpecIdCommandAsync(
-                LlrpMessageType.StopRoSpec,
-                LlrpMessageType.StopRoSpecResponse,
-                roSpecId,
-                timeout,
-                cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await ExecuteRoSpecIdCommandAsync(
+                    LlrpMessageType.StopRoSpec,
+                    LlrpMessageType.StopRoSpecResponse,
+                    roSpecId,
+                    timeout,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (LlrpProtocolException)
+            {
+                // A ROSpec that ended by its own trigger (an AISpec duration, a tag observation, a ROSpec duration) is
+                // not running any more and a reader refuses to stop it. Disable and delete still say whether it is gone.
+            }
+
             await ExecuteRoSpecIdCommandAsync(
                 LlrpMessageType.DisableRoSpec,
                 LlrpMessageType.DisableRoSpecResponse,

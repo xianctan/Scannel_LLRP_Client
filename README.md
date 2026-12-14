@@ -111,6 +111,25 @@ The TID operation is read-only. It targets an exact EPC, executes once, and clea
 after success, tag error, cancellation, or timeout. Two words are used by default because some readers
 do not support the Gen2 `WordCount=0` read-to-end behavior.
 
+## Tracing, raw messages and ROSpec triggers
+
+Set `LLRP_TRACE_DIR` to a folder before starting `Rfid.Service` and every LLRP message of every connection is
+written there, one file per connection (`<reader id>-<yyyyMMdd-HHmmss>.ndjson`), one JSON line per message:
+`{"t":"2026-12-14T16:30:00.123Z","dir":"tx","hex":"..."}` where `hex` is the whole message as it travelled.
+Two readers' traces can be compared message by message (`tools/llrp/llrp_trace.py` in the Pico reader repository).
+
+`POST /api/readers/{id}/raw` sends one message and returns the answer:
+`{"type":2,"expectType":12,"bodyHex":"0000000000000000"}` gives `{"type":12,"messageId":...,"bodyHex":"..."}`.
+`"noResponse":true` only sends (for `GET_REPORT`, type 60: the reports arrive on the tag stream). `GET /api/readers/{id}/notifications`
+streams the unsolicited messages (reader events, keep-alives) as NDJSON.
+
+`POST /api/readers/{id}/inventory/start` also takes `periodicStart` (`offsetMilliseconds`, `periodMilliseconds`: the
+reader starts the ROSpec itself and the client does not send `START_ROSPEC`), `aiStop` (`kind` 1 with `durationMilliseconds`, or
+`kind` 3 with `tagObservation`: `kind` 0 N tags, 1 idle time, 2 N attempts; `numberOfTags`, `numberOfAttempts`,
+`idleMilliseconds`, `timeoutMilliseconds`) and `reportTrigger` (0 none, 1 every N tags or at the end of the AISpec,
+2 every N tags or at the end of the ROSpec). A ROSpec that ended by its own trigger is deleted by the next `DELETE`
+even though the reader refuses to stop it.
+
 ## Design rule
 
 LLRP wire models stay inside the protocol and reader-adapter projects. Applications consume stable RFID concepts so additional proprietary reader protocols can be added without changing the application API.

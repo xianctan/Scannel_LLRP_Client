@@ -42,6 +42,7 @@ public enum LlrpMessageType : ushort
     GetSupportedVersionResponse = 56,
     SetProtocolVersionResponse = 57,
 
+    GetReport = 60,
     RoAccessReport = 61,
     Keepalive = 62,
     ReaderEventNotification = 63,

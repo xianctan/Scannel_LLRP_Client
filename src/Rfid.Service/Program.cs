@@ -8,7 +8,7 @@ using Rfid.Core;
 using Rfid.Readers.Llrp;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddSingleton<ReaderSessionRegistry>();
+builder.Services.AddSingleton(new ReaderSessionRegistry(builder.Configuration["LLRP_TRACE_DIR"]));
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("DesktopClient", policy =>
@@ -143,7 +143,10 @@ app.MapPost("/api/readers/{readerId}/inventory/start", async (
             request.RfModeIdentifier,
             request.Singulation,
             request.EpcFilter,
-            request.DurationMilliseconds);
+            request.DurationMilliseconds,
+            request.PeriodicStart,
+            request.AiStop,
+            request.ReportTrigger ?? RoReportTrigger.UponNTagsOrEndOfAiSpec);
         await session.StartInventoryAsync(plan, TimeSpan.FromSeconds(5), cancellationToken);
         return Results.Ok(registry.Get(readerId));
     }
@@ -268,9 +271,101 @@ app.MapGet("/api/readers/{readerId}/tags", async (
     }
 });
 
+app.MapPost("/api/readers/{readerId}/raw", async (
+    string readerId,
+    RawMessageRequest request,
+    ReaderSessionRegistry registry,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var session = registry.GetSession(readerId);
+        if (request.Type is < 1 or > 1023 || (!request.NoResponse && request.ExpectType is < 1 or > 1023))
+        {
+            return Results.BadRequest(new { error = "type (and expectType, unless noResponse) must be LLRP message types (1 to 1023)." });
+        }
+
+        var body = Convert.FromHexString(request.BodyHex ?? string.Empty);
+        var version = request.Version is { } v ? (LlrpVersion)v : session.ProtocolVersion;
+        if (request.NoResponse)
+        {
+            // For a message whose answer is not matched by message ID (GET_REPORT: the report comes with a new ID,
+            // and arrives on the tag and notification streams).
+            await session.SendAsync((LlrpMessageType)request.Type, body, version, cancellationToken);
+            return Results.Accepted();
+        }
+
+        var response = await session.RequestAsync(
+            (LlrpMessageType)request.Type,
+            (LlrpMessageType)request.ExpectType,
+            body,
+            TimeSpan.FromSeconds(request.TimeoutSeconds ?? 5),
+            version,
+            cancellationToken);
+        return Results.Ok(new RawMessageResponse(
+            (ushort)response.Type,
+            response.MessageId,
+            Convert.ToHexString(response.Payload.Span).ToLowerInvariant()));
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (FormatException exception)
+    {
+        return Results.BadRequest(new { error = "bodyHex is not hexadecimal: " + exception.Message });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+    catch (TimeoutException)
+    {
+        return Results.Problem("The reader did not answer in time.", statusCode: StatusCodes.Status504GatewayTimeout);
+    }
+    catch (LlrpProtocolException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
+app.MapGet("/api/readers/{readerId}/notifications", async (
+    string readerId,
+    ReaderSessionRegistry registry,
+    HttpContext context) =>
+{
+    LlrpReaderSession session;
+    try
+    {
+        session = registry.GetSession(readerId);
+    }
+    catch (KeyNotFoundException exception)
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        await context.Response.WriteAsJsonAsync(new { error = exception.Message }, context.RequestAborted);
+        return;
+    }
+
+    context.Response.ContentType = "application/x-ndjson";
+    await foreach (var message in session.Notifications.ReadAllAsync(context.RequestAborted))
+    {
+        var line = JsonSerializer.Serialize(
+            new RawMessageResponse((ushort)message.Type, message.MessageId, Convert.ToHexString(message.Payload.Span).ToLowerInvariant()),
+            tagStreamJsonOptions);
+        await context.Response.WriteAsync(line + "\n", context.RequestAborted);
+        await context.Response.Body.FlushAsync(context.RequestAborted);
+    }
+});
+
 app.Run();
 
 public sealed record ConnectReaderRequest(string Host, int Port = 5084);
+public sealed record RawMessageRequest(int Type, int ExpectType = 0, string? BodyHex = null, int? Version = null, int? TimeoutSeconds = null, bool NoResponse = false);
+public sealed record RawMessageResponse(ushort Type, uint MessageId, string BodyHex);
 public sealed record StartInventoryRequest(
     uint RoSpecId,
     ushort[]? AntennaIds = null,
@@ -280,7 +375,10 @@ public sealed record StartInventoryRequest(
     uint? RfModeIdentifier = null,
     Gen2SingulationSettings? Singulation = null,
     Gen2EpcFilter? EpcFilter = null,
-    uint? DurationMilliseconds = null);
+    uint? DurationMilliseconds = null,
+    PeriodicStart? PeriodicStart = null,
+    AiSpecStop? AiStop = null,
+    RoReportTrigger? ReportTrigger = null);
 public sealed record ReadTidRequest(
     uint AccessSpecId,
     string Epc,
@@ -290,11 +388,26 @@ public sealed record ReadTidRequest(
     ushort WordPointer = 0,
     ushort WordCount = 2);
 
-public sealed class ReaderSessionRegistry : IAsyncDisposable
+public sealed class ReaderSessionRegistry(string? traceDirectory = null) : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, LlrpReaderSession> _sessions =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    /// <summary>With a trace directory every connection writes its LLRP messages to its own file there.</summary>
+    private ILlrpConnection CreateConnection(string readerId)
+    {
+        ILlrpConnection connection = new TcpLlrpConnection();
+        if (string.IsNullOrWhiteSpace(traceDirectory))
+        {
+            return connection;
+        }
+
+        Directory.CreateDirectory(traceDirectory);
+        var safeName = new string(readerId.Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray());
+        var path = Path.Combine(traceDirectory, $"{safeName}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.ndjson");
+        return new TracingLlrpConnection(connection, new StreamWriter(path, append: false));
+    }
 
     public async Task ConnectAsync(string readerId, ReaderEndpoint endpoint, CancellationToken cancellationToken)
     {
@@ -307,7 +420,7 @@ public sealed class ReaderSessionRegistry : IAsyncDisposable
                 throw new InvalidOperationException($"Reader '{readerId}' is already registered.");
             }
 
-            var session = new LlrpReaderSession(new TcpLlrpConnection());
+            var session = new LlrpReaderSession(CreateConnection(readerId));
             try
             {
                 await session.ConnectAsync(endpoint, cancellationToken);

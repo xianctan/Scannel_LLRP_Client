@@ -33,7 +33,13 @@ var tests = new (string Name, Action Run)[]
     ("Encodes reader-side EPC prefix filters", EncodesEpcPrefixFilters),
     ("Stops and cleans timed inventory", StopsAndCleansTimedInventory),
     ("Runs a read-only TID access operation", RunsTidReadOperation),
-    ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed)
+    ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed),
+    ("Traces every message as one JSON line", TracesEveryMessageAsOneJsonLine),
+    ("Encodes a periodic ROSpec start", EncodesPeriodicStart),
+    ("Encodes AISpec stop triggers", EncodesAiSpecStopTriggers),
+    ("Encodes report triggers", EncodesReportTriggers),
+    ("Does not start a periodic ROSpec itself", DoesNotStartAPeriodicRoSpecItself),
+    ("Cleans up a ROSpec that ended by its own trigger", CleansUpARoSpecThatEndedByItself)
 };
 
 var failures = new List<string>();
@@ -882,6 +888,161 @@ static void RunsTidReadOperation()
     }
 }
 
+static void TracesEveryMessageAsOneJsonLine()
+{
+    var inner = new SimulatedLlrpConnection();
+    var writer = new StringWriter();
+    var traced = new TracingLlrpConnection(inner, writer, () => new DateTimeOffset(2026, 12, 14, 16, 30, 0, 123, TimeSpan.Zero));
+    var request = new LlrpMessage(LlrpVersion.Version1_1, LlrpMessageType.GetReaderCapabilities, 7, new byte[] { 0 });
+    traced.ConnectAsync("traced-reader").AsTask().GetAwaiter().GetResult();
+    traced.SendAsync(request).AsTask().GetAwaiter().GetResult();
+    var response = traced.ReceiveAsync().AsTask().GetAwaiter().GetResult();
+    Equal(LlrpMessageType.GetReaderCapabilitiesResponse, response.Type);
+    traced.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    var lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    Equal(2, lines.Length);
+    var sent = Convert.ToHexString(LlrpMessageCodec.Encode(request)).ToLowerInvariant();
+    var received = Convert.ToHexString(LlrpMessageCodec.Encode(response)).ToLowerInvariant();
+    Equal("{\"t\":\"2026-12-14T16:30:00.123Z\",\"dir\":\"tx\",\"hex\":\"" + sent + "\"}", lines[0]);
+    Equal("{\"t\":\"2026-12-14T16:30:00.123Z\",\"dir\":\"rx\",\"hex\":\"" + received + "\"}", lines[1]);
+}
+
+static (LlrpTlvParameter RoSpec, IReadOnlyList<LlrpTlvParameter> Boundary, IReadOnlyList<LlrpTlvParameter> AiChildren, LlrpTlvParameter Report)
+    DecodeRoSpec(InventoryPlan plan)
+{
+    var roSpec = LlrpTlvParameterCodec.DecodeMany(LlrpInventoryMessageBuilder.BuildAddRoSpec(plan).Span).Single();
+    var children = LlrpTlvParameterCodec.DecodeMany(roSpec.Value.Span[6..]);
+    var boundary = LlrpTlvParameterCodec.DecodeMany(
+        children.Single(parameter => parameter.Type == (ushort)LlrpParameterType.RoBoundarySpec).Value.Span);
+    var aiSpec = children.Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpec);
+    var aiChildren = LlrpTlvParameterCodec.DecodeMany(aiSpec.Value.Span[(2 + (plan.EffectiveAntennaIds.Count * 2))..]);
+    var report = children.Single(parameter => parameter.Type == (ushort)LlrpParameterType.RoReportSpec);
+    return (roSpec, boundary, aiChildren, report);
+}
+
+static void EncodesPeriodicStart()
+{
+    var immediate = DecodeRoSpec(new InventoryPlan(1, [1]));
+    var immediateStart = immediate.Boundary.Single(parameter => parameter.Type == (ushort)LlrpParameterType.RoSpecStartTrigger);
+    Equal(1, immediateStart.Value.Length);
+    Equal((byte)0, immediateStart.Value.Span[0]);
+
+    var periodic = DecodeRoSpec(new InventoryPlan(2, [1], PeriodicStart: new PeriodicStart(500, 4_000)));
+    var start = periodic.Boundary.Single(parameter => parameter.Type == (ushort)LlrpParameterType.RoSpecStartTrigger);
+    Equal((byte)2, start.Value.Span[0]);
+    var value = LlrpTlvParameterCodec.DecodeMany(start.Value.Span[1..]).Single();
+    Equal((ushort)LlrpParameterType.PeriodicTriggerValue, value.Type);
+    Equal(8, value.Value.Length);
+    Equal((uint)500, BinaryPrimitives.ReadUInt32BigEndian(value.Value.Span));
+    Equal((uint)4_000, BinaryPrimitives.ReadUInt32BigEndian(value.Value.Span[4..]));
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(3, [1], PeriodicStart: new PeriodicStart(0, 0))));
+}
+
+static void EncodesAiSpecStopTriggers()
+{
+    var none = DecodeRoSpec(new InventoryPlan(1, [1])).AiChildren
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpecStopTrigger);
+    True(none.Value.Span.SequenceEqual(new byte[5]), "The default AISpec stop must stay the null trigger.");
+
+    var duration = DecodeRoSpec(new InventoryPlan(2, [1], AiStop: new AiSpecStop(AiSpecStopKind.Duration, 2_500))).AiChildren
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpecStopTrigger);
+    Equal((byte)1, duration.Value.Span[0]);
+    Equal((uint)2_500, BinaryPrimitives.ReadUInt32BigEndian(duration.Value.Span[1..]));
+    Equal(5, duration.Value.Length);
+
+    var observation = new TagObservationStop(TagObservationKind.NTagsOrTimeout, NumberOfTags: 3, TimeoutMilliseconds: 1_500);
+    var tags = DecodeRoSpec(new InventoryPlan(3, [1, 2], AiStop: new AiSpecStop(AiSpecStopKind.TagObservation, TagObservation: observation))).AiChildren
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpecStopTrigger);
+    Equal((byte)3, tags.Value.Span[0]);
+    var nested = LlrpTlvParameterCodec.DecodeMany(tags.Value.Span[5..]).Single();
+    Equal((ushort)LlrpParameterType.TagObservationTrigger, nested.Type);
+    Equal(12, nested.Value.Length);
+    Equal((byte)0, nested.Value.Span[0]);
+    Equal((ushort)3, BinaryPrimitives.ReadUInt16BigEndian(nested.Value.Span[2..]));
+    Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(nested.Value.Span[4..]));
+    Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(nested.Value.Span[6..]));
+    Equal((uint)1_500, BinaryPrimitives.ReadUInt32BigEndian(nested.Value.Span[8..]));
+
+    var idle = new TagObservationStop(TagObservationKind.IdleTimeOrTimeout, IdleMilliseconds: 400, TimeoutMilliseconds: 5_000);
+    var quiet = DecodeRoSpec(new InventoryPlan(4, [1], AiStop: new AiSpecStop(AiSpecStopKind.TagObservation, TagObservation: idle))).AiChildren
+        .Single(parameter => parameter.Type == (ushort)LlrpParameterType.AiSpecStopTrigger);
+    var quietValue = LlrpTlvParameterCodec.DecodeMany(quiet.Value.Span[5..]).Single();
+    Equal((byte)1, quietValue.Value.Span[0]);
+    Equal((ushort)400, BinaryPrimitives.ReadUInt16BigEndian(quietValue.Value.Span[6..]));
+
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(5, [1], AiStop: new AiSpecStop(AiSpecStopKind.Duration, 0))));
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(6, [1], AiStop: new AiSpecStop(AiSpecStopKind.TagObservation))));
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(7, [1], AiStop: new AiSpecStop(
+            AiSpecStopKind.TagObservation,
+            TagObservation: new TagObservationStop(TagObservationKind.NTagsOrTimeout, NumberOfTags: 0, TimeoutMilliseconds: 100)))));
+}
+
+static void EncodesReportTriggers()
+{
+    var defaultReport = DecodeRoSpec(new InventoryPlan(1, [1], ReportEveryTags: 4)).Report;
+    Equal((byte)1, defaultReport.Value.Span[0]);
+    Equal((ushort)4, BinaryPrimitives.ReadUInt16BigEndian(defaultReport.Value.Span[1..]));
+    var endOfRoSpec = DecodeRoSpec(new InventoryPlan(2, [1], ReportTrigger: RoReportTrigger.UponNTagsOrEndOfRoSpec)).Report;
+    Equal((byte)2, endOfRoSpec.Value.Span[0]);
+    var none = DecodeRoSpec(new InventoryPlan(3, [1], ReportTrigger: RoReportTrigger.None)).Report;
+    Equal((byte)0, none.Value.Span[0]);
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(4, [1], ReportTrigger: (RoReportTrigger)9)));
+}
+
+static void DoesNotStartAPeriodicRoSpecItself()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("periodic-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StartInventoryAsync(
+            new InventoryPlan(11, [1], PeriodicStart: new PeriodicStart(0, 2_000)),
+            TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        var sent = connection.SentMessages.Select(message => message.Type).ToArray();
+        True(sent.Contains(LlrpMessageType.AddRoSpec), "The periodic ROSpec was not added.");
+        True(sent.Contains(LlrpMessageType.EnableRoSpec), "The periodic ROSpec was not enabled.");
+        True(!sent.Contains(LlrpMessageType.StartRoSpec), "A periodic ROSpec starts by its trigger, not by START_ROSPEC.");
+        Equal(1, session.ActiveRoSpecIds.Count);
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void CleansUpARoSpecThatEndedByItself()
+{
+    // A ROSpec whose AISpec stopped on its own trigger is no longer running: the reader refuses STOP_ROSPEC for it.
+    var connection = new SimulatedLlrpConnection(stopRoSpecFails: true);
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("ended-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StartInventoryAsync(
+            new InventoryPlan(21, [1], AiStop: new AiSpecStop(AiSpecStopKind.Duration, 500)),
+            TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StopInventoryAsync(21, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        var sent = connection.SentMessages.Select(message => message.Type).ToArray();
+        True(sent.Contains(LlrpMessageType.StopRoSpec), "STOP_ROSPEC was not tried.");
+        True(sent.Contains(LlrpMessageType.DisableRoSpec), "The ROSpec was not disabled after a refused stop.");
+        True(sent.Contains(LlrpMessageType.DeleteRoSpec), "The ROSpec was not deleted after a refused stop.");
+        Equal(0, session.ActiveRoSpecIds.Count);
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
 static void Equal<T>(T expected, T actual)
 {
     if (!EqualityComparer<T>.Default.Equals(expected, actual))
@@ -916,10 +1077,12 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
 {
     private readonly Channel<LlrpMessage> _responses = Channel.CreateUnbounded<LlrpMessage>();
     private readonly bool _legacyVersionOnly;
+    private readonly bool _stopRoSpecFails;
 
-    public SimulatedLlrpConnection(bool legacyVersionOnly = false)
+    public SimulatedLlrpConnection(bool legacyVersionOnly = false, bool stopRoSpecFails = false)
     {
         _legacyVersionOnly = legacyVersionOnly;
+        _stopRoSpecFails = stopRoSpecFails;
     }
 
     public bool IsConnected { get; private set; }
@@ -969,6 +1132,11 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
             LlrpMessageType.AddRoSpec => BuildSuccessResponse(message, LlrpMessageType.AddRoSpecResponse),
             LlrpMessageType.EnableRoSpec => BuildSuccessResponse(message, LlrpMessageType.EnableRoSpecResponse),
             LlrpMessageType.StartRoSpec => BuildSuccessResponse(message, LlrpMessageType.StartRoSpecResponse),
+            LlrpMessageType.StopRoSpec when _stopRoSpecFails => new LlrpMessage(
+                message.Version,
+                LlrpMessageType.StopRoSpecResponse,
+                message.MessageId,
+                BuildStatus(LlrpStatusCode.DeviceError)),
             LlrpMessageType.StopRoSpec => BuildSuccessResponse(message, LlrpMessageType.StopRoSpecResponse),
             LlrpMessageType.DisableRoSpec => BuildSuccessResponse(message, LlrpMessageType.DisableRoSpecResponse),
             LlrpMessageType.DeleteRoSpec => BuildSuccessResponse(message, LlrpMessageType.DeleteRoSpecResponse),
