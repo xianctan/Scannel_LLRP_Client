@@ -47,8 +47,11 @@ Run the desktop application (the backend starts automatically):
 ```sh
 cd apps/desktop
 npm install
-npm run tauri dev
+npm run tauri:dev
 ```
+
+The `tauri:dev` script prepares the .NET sidecar before Tauri starts watching `src-tauri`, preventing
+the sidecar copy from triggering a second native development window.
 
 Build the native application bundle for the current platform:
 
