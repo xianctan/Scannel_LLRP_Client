@@ -26,7 +26,8 @@ Access operations, GPIO workflows, and vendor extensions are the next milestones
 
 The first Tauri 2 desktop frontend is available in `apps/desktop`. It provides reader connection,
 4/8-port antenna profiles, inventory control, live tag aggregation, read-rate statistics, local EPC
-search, and reader-side EPC-prefix filtering. Reader profiles are retained locally.
+search, reader-side EPC-prefix filtering, stable tag-row selection, and read-only TID inspection.
+Reader profiles are retained locally.
 
 ## Build and test
 

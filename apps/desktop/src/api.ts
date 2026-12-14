@@ -126,6 +126,14 @@ export interface Gen2EpcFilter {
   includeMatches: boolean;
 }
 
+export interface TidReadResult {
+  accessSpecId: number;
+  opSpecId: number;
+  epc: string;
+  status: number;
+  tid: string | null;
+}
+
 async function responseError(response: Response): Promise<Error> {
   try {
     const body = await response.json() as { detail?: string; error?: string; title?: string };
@@ -188,6 +196,22 @@ export class RfidApi {
 
   async stopInventory(readerId: string, roSpecId: number): Promise<ReaderSnapshot> {
     const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/${roSpecId}`, { method: "DELETE" });
+    if (!response.ok) throw await responseError(response);
+    return response.json();
+  }
+
+  async readTid(
+    readerId: string,
+    epc: string,
+    antennaId: number,
+    roSpecId: number,
+  ): Promise<TidReadResult> {
+    const accessSpecId = (Date.now() >>> 0) || 1;
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/tid/read`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accessSpecId, epc, antennaId, roSpecId, opSpecId: 1, wordPointer: 0, wordCount: 2 }),
+    });
     if (!response.ok) throw await responseError(response);
     return response.json();
   }

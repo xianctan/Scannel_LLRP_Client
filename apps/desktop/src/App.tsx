@@ -4,6 +4,15 @@ import { lastProfile, loadProfiles, saveProfile, type ReaderProfile } from "./pr
 import "./App.css";
 
 const DEFAULT_ROSPEC_ID = 1001;
+const TID_STATUS_LABELS = [
+  "Success",
+  "Tag error",
+  "No response from tag",
+  "Reader error",
+  "Memory overrun",
+  "Memory locked",
+  "Incorrect password",
+];
 
 interface TagRow extends TagObservation { totalReads: number }
 
@@ -31,6 +40,9 @@ function App() {
   const [epcPrefix, setEpcPrefix] = useState("");
   const [includeMatchingEpcs, setIncludeMatchingEpcs] = useState(true);
   const [inventoryDurationSeconds, setInventoryDurationSeconds] = useState<number | null>(null);
+  const [selectedEpc, setSelectedEpc] = useState<string | null>(null);
+  const [tidBusy, setTidBusy] = useState(false);
+  const [tidError, setTidError] = useState<string | null>(null);
   const readsSinceSample = useRef(0);
   const streamController = useRef<AbortController | null>(null);
 
@@ -180,7 +192,11 @@ function App() {
       setTags((current) => {
         const next = new Map(current);
         const existing = next.get(tag.epc);
-        next.set(tag.epc, { ...tag, totalReads: (existing?.totalReads ?? 0) + tag.seenCount });
+        next.set(tag.epc, {
+          ...tag,
+          tid: tag.tid ?? existing?.tid ?? null,
+          totalReads: (existing?.totalReads ?? 0) + tag.seenCount,
+        });
         return next;
       });
     }).catch((value: unknown) => {
@@ -237,6 +253,8 @@ function App() {
       await api.disconnect(readerId);
       setReader(null);
       setTags(new Map());
+      setSelectedEpc(null);
+      setTidError(null);
       setReadRate(0);
     });
   }
@@ -298,6 +316,37 @@ function App() {
     });
   }
 
+  async function readSelectedTid() {
+    if (!api || !inventoryRunning || !selectedEpc) return;
+    const tag = tags.get(selectedEpc);
+    if (!tag) return;
+
+    setTidBusy(true);
+    setTidError(null);
+    try {
+      const result = await api.readTid(
+        readerId,
+        tag.epc,
+        tag.antennaId ?? 0,
+        activeRoSpecId ?? DEFAULT_ROSPEC_ID,
+      );
+      if (result.status !== 0 || !result.tid) {
+        throw new Error(TID_STATUS_LABELS[result.status] ?? `Unknown TID read result ${result.status}`);
+      }
+      setTags((current) => {
+        const existing = current.get(result.epc);
+        if (!existing) return current;
+        const next = new Map(current);
+        next.set(result.epc, { ...existing, tid: result.tid });
+        return next;
+      });
+    } catch (value) {
+      setTidError(value instanceof Error ? value.message : String(value));
+    } finally {
+      setTidBusy(false);
+    }
+  }
+
   function toggleAntenna(id: number) {
     setSelectedAntennas((current) => current.includes(id)
       ? current.filter((value) => value !== id)
@@ -322,6 +371,7 @@ function App() {
 
   const visibleTags = [...tags.values()]
     .filter((tag) => tag.epc.toLowerCase().includes(search.trim().toLowerCase()));
+  const selectedTag = selectedEpc ? tags.get(selectedEpc) ?? null : null;
   const totalReads = [...tags.values()].reduce((sum, tag) => sum + tag.totalReads, 0);
 
   return (
@@ -596,14 +646,53 @@ function App() {
               <div><p className="section-label">LIVE DATA</p><h2>Tag observations</h2></div>
               <div className="toolbar-actions">
                 <div className="search-box"><span>⌕</span><input placeholder="Filter EPC…" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
-                <button className="clear-button" onClick={() => setTags(new Map())}>Clear</button>
+                <button className="clear-button" onClick={() => {
+                  setTags(new Map());
+                  setSelectedEpc(null);
+                  setTidError(null);
+                }}>Clear</button>
               </div>
             </div>
+            {selectedTag && (
+              <div className="tag-detail-panel">
+                <div className="tag-detail-heading">
+                  <div><span>SELECTED TAG</span><strong>{selectedTag.epc}</strong></div>
+                  <button onClick={() => { setSelectedEpc(null); setTidError(null); }} aria-label="Close tag details">×</button>
+                </div>
+                <div className="tag-detail-grid">
+                  <div><span>ANTENNA</span><strong>A{selectedTag.antennaId ?? "—"}</strong></div>
+                  <div><span>RSSI</span><strong>{selectedTag.peakRssiDbm?.toFixed(0) ?? "—"} dBm</strong></div>
+                  <div><span>READS</span><strong>{selectedTag.totalReads.toLocaleString()}</strong></div>
+                  <div className="tag-detail-tid"><span>TID</span><strong>{selectedTag.tid ?? "Not read"}</strong></div>
+                </div>
+                {tidError && <p className="tid-error">{tidError}</p>}
+                <button
+                  className="read-tid-button"
+                  onClick={() => void readSelectedTid()}
+                  disabled={!inventoryRunning || tidBusy}
+                >
+                  {tidBusy ? "Reading TID…" : selectedTag.tid ? "Read TID again" : "Read TID"}
+                </button>
+                {!inventoryRunning && <small className="tid-hint">Start inventory before reading tag memory.</small>}
+              </div>
+            )}
             <div className="tag-table-wrap">
               <table>
                 <thead><tr><th>EPC</th><th>ANT</th><th>RSSI</th><th>READS</th><th>LAST SEEN</th></tr></thead>
                 <tbody>{visibleTags.map((tag) => (
-                  <tr key={tag.epc}>
+                  <tr
+                    key={tag.epc}
+                    className={selectedEpc === tag.epc ? "selected-tag-row" : ""}
+                    onClick={() => { setSelectedEpc(tag.epc); setTidError(null); }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setSelectedEpc(tag.epc);
+                        setTidError(null);
+                      }
+                    }}
+                    tabIndex={0}
+                  >
                     <td><span className="epc-value">{tag.epc}</span></td>
                     <td><span className="antenna-chip">A{tag.antennaId ?? "—"}</span></td>
                     <td><span className="rssi-value">{tag.peakRssiDbm?.toFixed(0) ?? "—"} <small>dBm</small></span></td>
