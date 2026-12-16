@@ -48,7 +48,14 @@ public enum LlrpParameterType : ushort
     C1G2TagSpec = 338,
     C1G2TargetTag = 339,
     C1G2Read = 341,
+    C1G2Write = 342,
+    C1G2Kill = 343,
+    C1G2Lock = 344,
+    C1G2LockPayload = 345,
     C1G2ReadOpSpecResult = 349,
+    C1G2WriteOpSpecResult = 350,
+    C1G2KillOpSpecResult = 351,
+    C1G2LockOpSpecResult = 352,
     Custom = 1023
 }
 

@@ -45,7 +45,7 @@ public sealed class TracingLlrpConnection(
 
     private void Write(string direction, LlrpMessage message)
     {
-        var hex = Convert.ToHexString(LlrpMessageCodec.Encode(message)).ToLowerInvariant();
+        var hex = Convert.ToHexString(LlrpMessageCodec.Encode(LlrpTraceRedaction.Redact(message))).ToLowerInvariant();
         var time = _clock().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
         lock (_writeLock)
         {

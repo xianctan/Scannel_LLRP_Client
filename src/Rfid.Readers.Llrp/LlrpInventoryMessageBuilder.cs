@@ -48,9 +48,10 @@ public static class LlrpInventoryMessageBuilder
             (ushort)LlrpParameterType.AiSpec,
             Concat(aiSpecFixed, aiStopTrigger, inventoryParameter));
 
-        // ROSpec ID, antenna, RSSI, first/last timestamps and seen count.
+        // ROSpec ID, antenna, RSSI, first/last timestamps, seen count and AccessSpecID (a reader that follows
+        // the selector sends the AccessSpecID of an access result only when it is asked for it).
         var selectorValue = new byte[2];
-        BinaryPrimitives.WriteUInt16BigEndian(selectorValue, 0x9780);
+        BinaryPrimitives.WriteUInt16BigEndian(selectorValue, 0x97C0);
         var selector = EncodeTlv((ushort)LlrpParameterType.TagReportContentSelector, selectorValue);
         var reportFixed = new byte[3];
         reportFixed[0] = (byte)plan.ReportTrigger;

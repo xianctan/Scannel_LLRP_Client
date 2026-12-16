@@ -35,6 +35,8 @@ var tests = new (string Name, Action Run)[]
     ("Runs a read-only TID access operation", RunsTidReadOperation),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed),
     ("Traces every message as one JSON line", TracesEveryMessageAsOneJsonLine),
+    ("Asks the reader for the AccessSpecID in tag reports", AsksForAccessSpecId),
+    ("Does not trace the passwords of an AccessSpec", TraceHidesAccessPasswords),
     ("Encodes a periodic ROSpec start", EncodesPeriodicStart),
     ("Encodes AISpec stop triggers", EncodesAiSpecStopTriggers),
     ("Encodes report triggers", EncodesReportTriggers),
@@ -906,6 +908,51 @@ static void TracesEveryMessageAsOneJsonLine()
     var received = Convert.ToHexString(LlrpMessageCodec.Encode(response)).ToLowerInvariant();
     Equal("{\"t\":\"2026-12-14T16:30:00.123Z\",\"dir\":\"tx\",\"hex\":\"" + sent + "\"}", lines[0]);
     Equal("{\"t\":\"2026-12-14T16:30:00.123Z\",\"dir\":\"rx\",\"hex\":\"" + received + "\"}", lines[1]);
+}
+
+static void AsksForAccessSpecId()
+{
+    var report = DecodeRoSpec(new InventoryPlan(1, [1])).Report;
+    var selector = LlrpTlvParameterCodec.DecodeMany(report.Value.Span[3..]).Single(
+        parameter => parameter.Type == (ushort)LlrpParameterType.TagReportContentSelector);
+    Equal((ushort)0x97C0, BinaryPrimitives.ReadUInt16BigEndian(selector.Value.Span));
+}
+
+static void TraceHidesAccessPasswords()
+{
+    // A Write of one word with the access password DEADBEEF, an unrelated Read with 01020304 and a Kill with 0BADF00D.
+    var write = Tlv(LlrpParameterType.C1G2Write, "0002" + "DEADBEEF" + "C0" + "0000" + "0001" + "CAFE");
+    var read = Tlv(LlrpParameterType.C1G2Read, "0003" + "01020304" + "80" + "0000" + "0002");
+    var kill = Tlv(LlrpParameterType.C1G2Kill, "0004" + "0BADF00D");
+    var command = Tlv(LlrpParameterType.AccessCommand, write + read + kill);
+    var spec = Tlv(LlrpParameterType.AccessSpec, "00000007" + "0001" + "01" + "00" + "00000001" + command);
+    var message = new LlrpMessage(LlrpVersion.Version1_0_1, LlrpMessageType.AddAccessSpec, 5, Convert.FromHexString(spec));
+
+    var inner = new SimulatedLlrpConnection();
+    var writer = new StringWriter();
+    var traced = new TracingLlrpConnection(inner, writer, () => new DateTimeOffset(2026, 12, 16, 9, 0, 0, TimeSpan.Zero));
+    traced.ConnectAsync("traced-reader").AsTask().GetAwaiter().GetResult();
+    traced.SendAsync(message).AsTask().GetAwaiter().GetResult();
+    traced.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    var line = writer.ToString().ToLowerInvariant();
+    True(!line.Contains("deadbeef") && !line.Contains("01020304") && !line.Contains("0badf00d"), "A password reached the trace.");
+    var expected = Tlv(LlrpParameterType.AccessSpec, "00000007" + "0001" + "01" + "00" + "00000001" + Tlv(
+        LlrpParameterType.AccessCommand,
+        Tlv(LlrpParameterType.C1G2Write, "0002" + "00000000" + "C0" + "0000" + "0001" + "CAFE") +
+        Tlv(LlrpParameterType.C1G2Read, "0003" + "00000000" + "80" + "0000" + "0002") +
+        Tlv(LlrpParameterType.C1G2Kill, "0004" + "00000000")));
+    True(line.Contains(Convert.ToHexString(LlrpMessageCodec.Encode(message with { Payload = Convert.FromHexString(expected) })).ToLowerInvariant()),
+        "The traced message is not the original with its passwords zeroed.");
+    // The message that was sent is not changed.
+    True(inner.SentMessages.Single().Payload.Span.SequenceEqual(message.Payload.Span), "The sent message was changed.");
+    True(Convert.ToHexString(message.Payload.Span).Contains("DEADBEEF"), "The original lost its password.");
+}
+
+static string Tlv(LlrpParameterType type, string valueHex)
+{
+    var value = Convert.FromHexString(valueHex);
+    return Convert.ToHexString(LlrpTlvParameterCodec.Encode(new LlrpTlvParameter((ushort)type, value)));
 }
 
 static (LlrpTlvParameter RoSpec, IReadOnlyList<LlrpTlvParameter> Boundary, IReadOnlyList<LlrpTlvParameter> AiChildren, LlrpTlvParameter Report)
