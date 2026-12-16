@@ -21,7 +21,9 @@ fi
 WORK="$(mktemp -d)"
 SIM_PID=""
 SVC_PID=""
+NOTIF_PID=""
 cleanup() {
+    [[ -n "$NOTIF_PID" ]] && kill "$NOTIF_PID" 2>/dev/null
     [[ -n "$SIM_PID" ]] && kill "$SIM_PID" 2>/dev/null
     [[ -n "$SVC_PID" ]] && kill "$SVC_PID" 2>/dev/null
     rm -rf "$WORK"
@@ -58,7 +60,9 @@ start_sim() { # reader id, extra simulator arguments...
     local id="$1"; shift
     [[ -n "$SIM_PID" ]] && { kill "$SIM_PID" 2>/dev/null; wait "$SIM_PID" 2>/dev/null; }
     : >"$WORK/sim.out"
-    "$SIM" --port 0 --access --tag-rate 50 --quiet "$@" >"$WORK/sim.out" 2>/dev/null </dev/null &
+    # The simulator's standard input takes lines such as "gpi 3 1"; we keep the write end open as descriptor 7.
+    rm -f "$WORK/sim.in"; mkfifo "$WORK/sim.in"; exec 7<>"$WORK/sim.in"
+    "$SIM" --port 0 --access --tag-rate 50 --quiet "$@" >"$WORK/sim.out" 2>/dev/null <"$WORK/sim.in" &
     SIM_PID=$!
     local sim_port=""
     for _ in $(seq 1 50); do
@@ -115,6 +119,32 @@ split_status "$(access rd3 31 "[$KILL]" "$CONFIRM")"
 [[ "$STATUS" == 502 ]] && { PASSED=$((PASSED+1)); echo "ok   a refused kill is a 502 with the reader's reason, not a timeout"; } || { FAILED=$((FAILED+1)); echo "FAIL refused kill: $STATUS $BODY"; }
 split_status "$(access rd3 32 "[$READ]" '')"
 check "the session still works after the refusal" 'j["results"][0]["code"]==0' "$BODY"
+
+echo "-- inputs and outputs (--gpio)"
+start_sim rd4 --gpio
+get() { curl -s -o "$WORK/body" -w '%{http_code}' "$BASE/api/readers/$1$2"; echo " $(cat "$WORK/body")"; }
+split_status "$(get rd4 /gpio)"
+check "four inputs low and four outputs off at the start" 'len(j["inputs"])==4 and all(i["state"]=="low" for i in j["inputs"]) and len(j["outputs"])==4 and not any(o["on"] for o in j["outputs"])' "$BODY"
+split_status "$(post rd4 /events '{"gpi":true,"rospec":true,"aispec":true}')"
+[[ "$STATUS" == 204 ]] && { PASSED=$((PASSED+1)); echo "ok   the reader events can be switched on"; } || { FAILED=$((FAILED+1)); echo "FAIL events: $STATUS $BODY"; }
+curl -sN "$BASE/api/readers/rd4/notifications" >"$WORK/notifications" 2>/dev/null &
+NOTIF_PID=$!
+sleep 0.5
+echo "gpi 3 1" >&7
+sleep 0.7
+split_status "$(get rd4 /gpio)"
+check "input 3 is high after 'gpi 3 1'" '[i["state"] for i in j["inputs"]]==["low","low","high","low"]' "$BODY"
+if python3 -B -I -c 'import json,sys
+for line in open(sys.argv[1]):
+    e=json.loads(line).get("events") or []
+    if any(x["kind"]=="gpi" and x["port"]==3 and x["high"] for x in e): sys.exit(0)
+sys.exit(1)' "$WORK/notifications"; then PASSED=$((PASSED+1)); echo "ok   the notification stream carries the decoded GPI event"; else FAILED=$((FAILED+1)); echo "FAIL no GPI event in the notifications"; fi
+split_status "$(post rd4 /gpo/2 '{"on":true}')"
+[[ "$STATUS" == 403 ]] && { PASSED=$((PASSED+1)); echo "ok   switching an output without confirm is refused"; } || { FAILED=$((FAILED+1)); echo "FAIL unconfirmed output: $STATUS $BODY"; }
+split_status "$(post rd4 /gpo/2 '{"on":true,"confirm":true}')"
+check "output 2 is on after a confirmed write" '[o["on"] for o in j["outputs"]]==[False,True,False,False]' "$BODY"
+split_status "$(post rd4 /gpo/5 '{"on":true,"confirm":true}')"
+[[ "$STATUS" == 400 ]] && { PASSED=$((PASSED+1)); echo "ok   an output the reader does not have is a 400"; } || { FAILED=$((FAILED+1)); echo "FAIL output 5: $STATUS $BODY"; }
 
 echo
 if [[ "$FAILED" -eq 0 ]]; then

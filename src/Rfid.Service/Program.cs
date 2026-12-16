@@ -286,6 +286,114 @@ app.MapPost("/api/readers/{readerId}/access", async (
     }
 });
 
+app.MapGet("/api/readers/{readerId}/gpio", async (
+    string readerId,
+    ReaderSessionRegistry registry,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var session = registry.GetSession(readerId);
+        return Results.Ok(await session.GetGpioAsync(TimeSpan.FromSeconds(5), cancellationToken));
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+    catch (TimeoutException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status504GatewayTimeout);
+    }
+    catch (LlrpProtocolException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
+app.MapPost("/api/readers/{readerId}/gpo/{port}", async (
+    string readerId,
+    ushort port,
+    SetGpoRequest request,
+    ReaderSessionRegistry registry,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var session = registry.GetSession(readerId);
+        // An output can drive real equipment: switching it needs the caller to say so, whatever the screen did.
+        if (!request.Confirm)
+        {
+            return Results.Json(
+                new { error = "confirmation_required", message = "Switching an output can drive equipment: send \"confirm\": true to go ahead." },
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+        await session.SetGpoAsync(port, request.On, TimeSpan.FromSeconds(5), cancellationToken);
+        return Results.Ok(await session.GetGpioAsync(TimeSpan.FromSeconds(5), cancellationToken));
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+    catch (TimeoutException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status504GatewayTimeout);
+    }
+    catch (LlrpProtocolException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
+app.MapPost("/api/readers/{readerId}/events", async (
+    string readerId,
+    SetEventsRequest request,
+    ReaderSessionRegistry registry,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var session = registry.GetSession(readerId);
+        await session.SetEventNotificationsAsync(request.Gpi, request.Rospec, request.Aispec, TimeSpan.FromSeconds(5), cancellationToken);
+        return Results.NoContent();
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+    catch (TimeoutException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status504GatewayTimeout);
+    }
+    catch (LlrpProtocolException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
 app.MapGet("/api/readers/{readerId}/tags", async (
     string readerId,
     ReaderSessionRegistry registry,
@@ -397,8 +505,21 @@ app.MapGet("/api/readers/{readerId}/notifications", async (
     context.Response.ContentType = "application/x-ndjson";
     await foreach (var message in session.Notifications.ReadAllAsync(context.RequestAborted))
     {
+        IReadOnlyList<ReaderEvent>? events = null;
+        if (message.Type is LlrpMessageType.ReaderEventNotification)
+        {
+            try
+            {
+                events = LlrpGpioMessages.DecodeEvents(message);
+            }
+            catch (LlrpProtocolException)
+            {
+                // The raw bytes below still show what the reader sent.
+            }
+        }
+
         var line = JsonSerializer.Serialize(
-            new RawMessageResponse((ushort)message.Type, message.MessageId, Convert.ToHexString(message.Payload.Span).ToLowerInvariant()),
+            new RawMessageResponse((ushort)message.Type, message.MessageId, Convert.ToHexString(message.Payload.Span).ToLowerInvariant(), events),
             tagStreamJsonOptions);
         await context.Response.WriteAsync(line + "\n", context.RequestAborted);
         await context.Response.Body.FlushAsync(context.RequestAborted);
@@ -409,7 +530,9 @@ app.Run();
 
 public sealed record ConnectReaderRequest(string Host, int Port = 5084);
 public sealed record RawMessageRequest(int Type, int ExpectType = 0, string? BodyHex = null, int? Version = null, int? TimeoutSeconds = null, bool NoResponse = false);
-public sealed record RawMessageResponse(ushort Type, uint MessageId, string BodyHex);
+public sealed record RawMessageResponse(ushort Type, uint MessageId, string BodyHex, IReadOnlyList<ReaderEvent>? Events = null);
+public sealed record SetGpoRequest(bool On, bool Confirm = false);
+public sealed record SetEventsRequest(bool Gpi = false, bool Rospec = false, bool Aispec = false);
 public sealed record StartInventoryRequest(
     uint RoSpecId,
     ushort[]? AntennaIds = null,

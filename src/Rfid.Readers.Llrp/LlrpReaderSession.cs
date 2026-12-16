@@ -407,6 +407,75 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         }
     }
 
+    /// <summary>The state of the reader's inputs and outputs. Needs a reader that reports GPIO in its capabilities.</summary>
+    public async Task<ReaderGpio> GetGpioAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        var capabilities = Capabilities ?? throw new InvalidOperationException("Initialize the reader before reading its inputs.");
+        var inputCount = capabilities.GpiCount ?? 0;
+        var outputCount = capabilities.GpoCount ?? 0;
+        if (inputCount == 0 && outputCount == 0)
+        {
+            throw new InvalidOperationException("The reader reports no inputs or outputs.");
+        }
+
+        var inputs = new List<GpiState>();
+        var outputs = new List<GpoState>();
+        if (inputCount > 0)
+        {
+            var response = await RequestAsync(
+                LlrpMessageType.GetReaderConfig,
+                LlrpMessageType.GetReaderConfigResponse,
+                LlrpMessageBodies.EncodeGetReaderConfig(LlrpRequestedConfiguration.GpiPortCurrentState),
+                timeout,
+                ProtocolVersion,
+                cancellationToken).ConfigureAwait(false);
+            inputs.AddRange(LlrpGpioMessages.DecodeGpio(response).Inputs);
+        }
+        if (outputCount > 0)
+        {
+            var response = await RequestAsync(
+                LlrpMessageType.GetReaderConfig,
+                LlrpMessageType.GetReaderConfigResponse,
+                LlrpMessageBodies.EncodeGetReaderConfig(LlrpRequestedConfiguration.GpoWriteData),
+                timeout,
+                ProtocolVersion,
+                cancellationToken).ConfigureAwait(false);
+            outputs.AddRange(LlrpGpioMessages.DecodeGpio(response).Outputs);
+        }
+        return new ReaderGpio(inputs, outputs);
+    }
+
+    /// <summary>Switches one output (1 to the reader's output count).</summary>
+    public async Task SetGpoAsync(ushort port, bool on, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        var outputCount = (Capabilities ?? throw new InvalidOperationException("Initialize the reader before switching an output.")).GpoCount ?? 0;
+        if (port == 0 || port > outputCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port), $"This reader has no output {port}.");
+        }
+        await ExecuteCommandAsync(
+            LlrpMessageType.SetReaderConfig,
+            LlrpMessageType.SetReaderConfigResponse,
+            LlrpGpioMessages.BuildSetGpo(port, on),
+            timeout,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Chooses which reader events arrive as READER_EVENT_NOTIFICATION (see <see cref="Notifications"/>).</summary>
+    public async Task SetEventNotificationsAsync(bool gpi, bool rospec, bool aispec, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        if (State is not ReaderConnectionState.Connected)
+        {
+            throw new InvalidOperationException("The reader is not connected.");
+        }
+        await ExecuteCommandAsync(
+            LlrpMessageType.SetReaderConfig,
+            LlrpMessageType.SetReaderConfigResponse,
+            LlrpGpioMessages.BuildSetEventNotifications(gpi, rospec, aispec),
+            timeout,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<LlrpMessage> RequestAsync(
         LlrpMessageType type,
         LlrpMessageType expectedResponseType,

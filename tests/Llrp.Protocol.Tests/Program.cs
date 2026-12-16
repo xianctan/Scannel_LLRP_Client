@@ -37,6 +37,11 @@ var tests = new (string Name, Action Run)[]
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed),
     ("Traces every message as one JSON line", TracesEveryMessageAsOneJsonLine),
     ("Validates tag access plans", ValidatesAccessPlans),
+    ("Decodes the inputs and outputs", DecodesGpioState),
+    ("Encodes an output write and the event spec", EncodesGpoAndEventSpec),
+    ("Decodes GPI, ROSpec and AISpec events", DecodesReaderEvents),
+    ("Reads and switches the inputs and outputs of a session", SessionReadsAndSwitchesGpio),
+    ("Refuses an input or output the reader does not have", SessionRefusesMissingGpioPorts),
     ("Refuses changing a tag without the confirmation", RefusesUnconfirmedTagChanges),
     ("Keeps passwords out of errors and text", KeepsPasswordsOutOfText),
     ("Runs two tag operations in one AccessSpec", RunsTwoOperationsInOneAccessSpec),
@@ -979,6 +984,123 @@ static void KeepsPasswordsOutOfText()
     Equal(0xDEADBEEFu, accessPassword);
 }
 
+static LlrpMessage ConfigResponse(params string[] parameterHex) => new(
+    LlrpVersion.Version1_0_1,
+    LlrpMessageType.GetReaderConfigResponse,
+    1,
+    Convert.FromHexString(Tlv(LlrpParameterType.LlrpStatus, "00000000") + string.Concat(parameterHex)));
+
+static void DecodesGpioState()
+{
+    // Four inputs (port 3 unknown, port 4 disabled) and four outputs (2 and 4 on), in a shuffled order.
+    var inputs = ConfigResponse(
+        Tlv((LlrpParameterType)225, "0002" + "80" + "00"),
+        Tlv((LlrpParameterType)225, "0001" + "80" + "01"),
+        Tlv((LlrpParameterType)225, "0004" + "00" + "00"),
+        Tlv((LlrpParameterType)225, "0003" + "80" + "02"));
+    var gpio = LlrpGpioMessages.DecodeGpio(inputs);
+    Equal(4, gpio.Inputs.Count);
+    Equal(0, gpio.Outputs.Count);
+    True(gpio.Inputs.Select(input => input.Port).SequenceEqual(new ushort[] { 1, 2, 3, 4 }), "Inputs are not in port order.");
+    True(gpio.Inputs.Select(input => input.State).SequenceEqual(new[] { "high", "low", "unknown", "low" }), "Input states differ.");
+    True(gpio.Inputs.Select(input => input.Enabled).SequenceEqual(new[] { true, true, true, false }), "Input enable bits differ.");
+
+    var outputs = ConfigResponse(
+        Tlv((LlrpParameterType)219, "0004" + "80"),
+        Tlv((LlrpParameterType)219, "0001" + "00"),
+        Tlv((LlrpParameterType)219, "0003" + "00"),
+        Tlv((LlrpParameterType)219, "0002" + "80"));
+    var written = LlrpGpioMessages.DecodeGpio(outputs);
+    True(written.Outputs.Select(output => output.On).SequenceEqual(new[] { false, true, false, true }), "Output states differ.");
+
+    Throws<LlrpProtocolException>(() => LlrpGpioMessages.DecodeGpio(ConfigResponse(Tlv((LlrpParameterType)225, "0001" + "80" + "07"))));
+    Throws<LlrpProtocolException>(() => LlrpGpioMessages.DecodeGpio(ConfigResponse(Tlv((LlrpParameterType)225, "0001" + "80"))));
+    Throws<LlrpProtocolException>(() => LlrpGpioMessages.DecodeGpio(ConfigResponse(Tlv((LlrpParameterType)219, "0001"))));
+}
+
+static void EncodesGpoAndEventSpec()
+{
+    // SET_READER_CONFIG: the reset flag, then GPOWriteData (219) for output 2 on.
+    Equal("00" + "00DB0007" + "0002" + "80", Convert.ToHexString(LlrpGpioMessages.BuildSetGpo(2, true)));
+    Equal("00" + "00DB0007" + "0003" + "00", Convert.ToHexString(LlrpGpioMessages.BuildSetGpo(3, false)));
+    Throws<ArgumentOutOfRangeException>(() => LlrpGpioMessages.BuildSetGpo(0, true));
+    // ReaderEventNotificationSpec (244) with EventNotificationState (245) for GPI 1, ROSpec 2 and AISpec 6.
+    Equal(
+        "00" + "00F40019" + "00F50007" + "0001" + "80" + "00F50007" + "0002" + "80" + "00F50007" + "0006" + "00",
+        Convert.ToHexString(LlrpGpioMessages.BuildSetEventNotifications(gpi: true, rospec: true, aispec: false)));
+}
+
+static void DecodesReaderEvents()
+{
+    var data = Tlv(
+        (LlrpParameterType)246,
+        Tlv((LlrpParameterType)128, "0000000000002710") +
+        Tlv((LlrpParameterType)248, "0003" + "80") +
+        Tlv((LlrpParameterType)249, "00" + "000003E9" + "00000000") +
+        Tlv((LlrpParameterType)254, "00" + "000003E9" + "0000"));
+    var events = LlrpGpioMessages.DecodeEvents(new LlrpMessage(
+        LlrpVersion.Version1_0_1, LlrpMessageType.ReaderEventNotification, 5, Convert.FromHexString(data)));
+    Equal(3, events.Count);
+    Equal("gpi", events[0].Kind);
+    Equal((ushort)3, events[0].Port!.Value);
+    Equal(true, events[0].High!.Value);
+    Equal(10000UL, events[0].TimestampMicroseconds!.Value);
+    Equal("rospec", events[1].Kind);
+    Equal("start", events[1].Name);
+    Equal(1001u, events[1].RoSpecId!.Value);
+    Equal("aispec", events[2].Kind);
+    Equal((ushort)0, events[2].SpecIndex!.Value);
+
+    var low = Tlv((LlrpParameterType)246, Tlv((LlrpParameterType)129, "0000000000000001") + Tlv((LlrpParameterType)248, "0002" + "00"));
+    Equal(false, LlrpGpioMessages.DecodeEvents(new LlrpMessage(
+        LlrpVersion.Version1_0_1, LlrpMessageType.ReaderEventNotification, 6, Convert.FromHexString(low)))[0].High!.Value);
+    // A GPIEvent that is too short is a protocol error, not silence.
+    Throws<LlrpProtocolException>(() => LlrpGpioMessages.DecodeEvents(new LlrpMessage(
+        LlrpVersion.Version1_0_1, LlrpMessageType.ReaderEventNotification, 7,
+        Convert.FromHexString(Tlv((LlrpParameterType)246, Tlv((LlrpParameterType)248, "0002"))))));
+}
+
+static void SessionReadsAndSwitchesGpio()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("gpio-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        var gpio = session.GetGpioAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Equal(2, gpio.Inputs.Count);   // the stub's capabilities say two inputs and three outputs
+        Equal(3, gpio.Outputs.Count);
+        session.SetGpoAsync(2, true, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        var set = connection.SentMessages.Last(message => message.Type == LlrpMessageType.SetReaderConfig);
+        Equal("00" + "00DB0007" + "0002" + "80", Convert.ToHexString(set.Payload.Span));
+        session.SetEventNotificationsAsync(true, true, true, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Equal(2, connection.SentMessages.Count(message => message.Type == LlrpMessageType.SetReaderConfig));
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void SessionRefusesMissingGpioPorts()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("gpio-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Throws<ArgumentOutOfRangeException>(() => session.SetGpoAsync(4, true, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult());
+        Throws<ArgumentOutOfRangeException>(() => session.SetGpoAsync(0, true, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult());
+        Equal(0, connection.SentMessages.Count(message => message.Type == LlrpMessageType.SetReaderConfig));
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
 static LlrpReaderSession OpenAccessSession(SimulatedLlrpConnection connection)
 {
     var session = new LlrpReaderSession(connection);
@@ -1491,11 +1613,24 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
                 LlrpMessageType.GetRoSpecsResponse,
                 message.MessageId,
                 BuildSuccessStatus()),
+            LlrpMessageType.GetReaderConfig when message.Payload.Span[2] == 9 => new LlrpMessage(
+                message.Version,
+                LlrpMessageType.GetReaderConfigResponse,
+                message.MessageId,
+                BuildSuccessStatus().Concat(Enumerable.Range(1, 2).SelectMany(port => LlrpTlvParameterCodec.Encode(
+                    new LlrpTlvParameter(225, new byte[] { 0, (byte)port, 0x80, 0 })))).ToArray()),
+            LlrpMessageType.GetReaderConfig when message.Payload.Span[2] == 10 => new LlrpMessage(
+                message.Version,
+                LlrpMessageType.GetReaderConfigResponse,
+                message.MessageId,
+                BuildSuccessStatus().Concat(Enumerable.Range(1, 3).SelectMany(port => LlrpTlvParameterCodec.Encode(
+                    new LlrpTlvParameter(219, new byte[] { 0, (byte)port, 0 })))).ToArray()),
             LlrpMessageType.GetReaderConfig => new LlrpMessage(
                 message.Version,
                 LlrpMessageType.GetReaderConfigResponse,
                 message.MessageId,
                 BuildAntennaPropertiesResponse()),
+            LlrpMessageType.SetReaderConfig => BuildSuccessResponse(message, LlrpMessageType.SetReaderConfigResponse),
             LlrpMessageType.AddRoSpec => BuildSuccessResponse(message, LlrpMessageType.AddRoSpecResponse),
             LlrpMessageType.EnableRoSpec => BuildSuccessResponse(message, LlrpMessageType.EnableRoSpecResponse),
             LlrpMessageType.StartRoSpec => BuildSuccessResponse(message, LlrpMessageType.StartRoSpecResponse),
