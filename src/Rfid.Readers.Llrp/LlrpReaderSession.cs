@@ -29,6 +29,9 @@ public sealed class LlrpReaderSession : IAsyncDisposable
     private readonly SemaphoreSlim _accessGate = new(1, 1);
     private readonly HashSet<uint> _activeRoSpecs = [];
     private readonly ConcurrentDictionary<uint, CancellationTokenSource> _timedInventoryCleanup = new();
+    // ROSpecs that start by the client and end on an input: the reader ends them, so the session learns of it from the ROSpec event.
+    private readonly ConcurrentDictionary<uint, byte> _endsOnInput = new();
+    private (bool Gpi, bool RoSpec, bool AiSpec) _eventChoice;
     private readonly CancellationTokenSource _lifetime = new();
     private ReaderRoSpec[] _configuredRoSpecs = [];
     private ReaderAntennaProperties[] _antennaProperties = [];
@@ -231,6 +234,14 @@ public sealed class LlrpReaderSession : IAsyncDisposable
                 cancellationToken).ConfigureAwait(false);
             added = true;
 
+            if (plan.GpiStop is not null && !plan.StartsByItself)
+            {
+                // Nothing else tells the session that the input ended the ROSpec: ask the reader for ROSpec events.
+                _endsOnInput[plan.RoSpecId] = 0;
+                await SetEventNotificationsAsync(_eventChoice.Gpi, _eventChoice.RoSpec, _eventChoice.AiSpec, timeout, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             await ExecuteRoSpecIdCommandAsync(
                 LlrpMessageType.EnableRoSpec,
                 LlrpMessageType.EnableRoSpecResponse,
@@ -259,6 +270,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         }
         catch
         {
+            _endsOnInput.TryRemove(plan.RoSpecId, out _);
             if (added)
             {
                 await TryDeleteRoSpecAsync(plan.RoSpecId, timeout).ConfigureAwait(false);
@@ -281,6 +293,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         try
         {
             CancelTimedInventoryCleanup(roSpecId);
+            _endsOnInput.TryRemove(roSpecId, out _);
             lock (_activeRoSpecs)
             {
                 if (!_activeRoSpecs.Contains(roSpecId))
@@ -476,12 +489,15 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         {
             throw new InvalidOperationException("The reader is not connected.");
         }
+        // The session needs the ROSpec event for as long as a ROSpec ends on an input, whatever the caller asked for.
+        var needRoSpec = rospec || !_endsOnInput.IsEmpty;
         await ExecuteCommandAsync(
             LlrpMessageType.SetReaderConfig,
             LlrpMessageType.SetReaderConfigResponse,
-            LlrpGpioMessages.BuildSetEventNotifications(gpi, rospec, aispec),
+            LlrpGpioMessages.BuildSetEventNotifications(gpi, needRoSpec, aispec),
             timeout,
             cancellationToken).ConfigureAwait(false);
+        _eventChoice = (gpi, rospec, aispec);
     }
 
     public async Task<LlrpMessage> RequestAsync(
@@ -623,6 +639,11 @@ public sealed class LlrpReaderSession : IAsyncDisposable
                     }
                 }
 
+                if (message.Type is LlrpMessageType.ReaderEventNotification && !_endsOnInput.IsEmpty)
+                {
+                    WatchForEndedRoSpecs(message);
+                }
+
                 if (_pending.TryGetValue(message.MessageId, out var pending) &&
                     (message.Type == pending.ExpectedResponseType || message.Type is LlrpMessageType.ErrorMessage) &&
                     _pending.TryRemove(message.MessageId, out _))
@@ -735,6 +756,65 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         }
 
         _ = CleanupTimedInventoryAsync(roSpecId, durationMilliseconds, timeout, cancellation.Token);
+    }
+
+    private void WatchForEndedRoSpecs(LlrpMessage message)
+    {
+        IReadOnlyList<ReaderEvent> events;
+        try
+        {
+            events = LlrpGpioMessages.DecodeEvents(message);
+        }
+        catch (LlrpProtocolException)
+        {
+            return;
+        }
+
+        foreach (var ended in events.Where(e => e is { Kind: "rospec", Name: "end", RoSpecId: not null }))
+        {
+            if (_endsOnInput.TryRemove(ended.RoSpecId!.Value, out _))
+            {
+                _ = CleanupEndedRoSpecAsync(ended.RoSpecId.Value);
+            }
+        }
+    }
+
+    /// <summary>A ROSpec the reader ended on an input is not running and not armed: remove it, so the session does not list it as active.</summary>
+    private async Task CleanupEndedRoSpecAsync(uint roSpecId)
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            await _inventoryGate.WaitAsync(_lifetime.Token).ConfigureAwait(false);
+            try
+            {
+                lock (_activeRoSpecs)
+                {
+                    if (!_activeRoSpecs.Contains(roSpecId))
+                    {
+                        return; // A manual stop got there first.
+                    }
+                }
+
+                await ExecuteRoSpecIdCommandAsync(
+                    LlrpMessageType.DisableRoSpec, LlrpMessageType.DisableRoSpecResponse, roSpecId, timeout, _lifetime.Token).ConfigureAwait(false);
+                await ExecuteRoSpecIdCommandAsync(
+                    LlrpMessageType.DeleteRoSpec, LlrpMessageType.DeleteRoSpecResponse, roSpecId, timeout, _lifetime.Token).ConfigureAwait(false);
+                lock (_activeRoSpecs)
+                {
+                    _activeRoSpecs.Remove(roSpecId);
+                }
+                _configuredRoSpecs = _configuredRoSpecs.Where(roSpec => roSpec.Id != roSpecId).ToArray();
+            }
+            finally
+            {
+                _inventoryGate.Release();
+            }
+        }
+        catch
+        {
+            // Keep the ROSpec tracked so a manual stop or session disposal can retry the cleanup.
+        }
     }
 
     private async Task CleanupTimedInventoryAsync(

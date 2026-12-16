@@ -40,6 +40,8 @@ var tests = new (string Name, Action Run)[]
     ("Encodes GPI start and stop triggers", EncodesGpiTriggers),
     ("Refuses a GPI trigger the plan or the reader cannot have", RefusesBadGpiTriggers),
     ("Waits for the input instead of starting a GPI-triggered ROSpec", GpiStartedRoSpecWaitsForTheEdge),
+    ("Removes a ROSpec that an input ended", RemovesRoSpecEndedByInput),
+    ("Keeps a ROSpec that an input ended when an input also starts it", KeepsRearmingRoSpec),
     ("Decodes the inputs and outputs", DecodesGpioState),
     ("Encodes an output write and the event spec", EncodesGpoAndEventSpec),
     ("Decodes GPI, ROSpec and AISpec events", DecodesReaderEvents),
@@ -1077,6 +1079,79 @@ static void GpiStartedRoSpecWaitsForTheEdge()
     }
 }
 
+static LlrpMessage RoSpecEnded(uint roSpecId) => new(
+    LlrpVersion.Version1_0_1,
+    LlrpMessageType.ReaderEventNotification,
+    9100,
+    Convert.FromHexString(Tlv(
+        (LlrpParameterType)246,
+        Tlv((LlrpParameterType)128, "0000000000002710") + Tlv((LlrpParameterType)249, "01" + roSpecId.ToString("X8") + "00000000"))));
+
+static bool WaitUntil(Func<bool> condition)
+{
+    for (var attempt = 0; attempt < 100; attempt++)
+    {
+        if (condition())
+        {
+            return true;
+        }
+        Thread.Sleep(20);
+    }
+    return false;
+}
+
+static void RemovesRoSpecEndedByInput()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("gpi-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StartInventoryAsync(new InventoryPlan(1001, [1], GpiStop: new GpiTrigger(1, false)), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        // The session asked for ROSpec events itself (event 2 is on in the spec), before the ROSpec was enabled.
+        var sent = connection.SentMessages.Select(m => m.Type).ToList();
+        True(sent.IndexOf(LlrpMessageType.SetReaderConfig) is > 0 && sent.IndexOf(LlrpMessageType.SetReaderConfig) < sent.IndexOf(LlrpMessageType.EnableRoSpec), "ROSpec events were not requested before the ROSpec was enabled.");
+        True(Convert.ToHexString(connection.SentMessages.First(m => m.Type == LlrpMessageType.SetReaderConfig).Payload.Span).Contains("00F50007000280"), "The ROSpec event type is not on.");
+        Equal(1, session.ActiveRoSpecIds.Count);
+
+        connection.Push(RoSpecEnded(1001));
+        True(WaitUntil(() => session.ActiveRoSpecIds.Count == 0), "The ended ROSpec is still listed as active.");
+        True(connection.SentMessages.Any(m => m.Type == LlrpMessageType.DeleteRoSpec), "The ended ROSpec was not deleted on the reader.");
+        // A second event for the same ROSpec changes nothing.
+        connection.Push(RoSpecEnded(1001));
+        Thread.Sleep(100);
+        Equal(1, connection.SentMessages.Count(m => m.Type == LlrpMessageType.DeleteRoSpec));
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void KeepsRearmingRoSpec()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("gpi-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StartInventoryAsync(
+            new InventoryPlan(1001, [1], GpiStart: new GpiTrigger(1, true), GpiStop: new GpiTrigger(1, false)),
+            TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        connection.Push(RoSpecEnded(1001));
+        Thread.Sleep(300);
+        // The reader arms it again by itself: it is still the session's ROSpec and nothing was deleted.
+        Equal(1, session.ActiveRoSpecIds.Count);
+        Equal(0, connection.SentMessages.Count(m => m.Type == LlrpMessageType.DeleteRoSpec));
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
 static void DecodesGpioState()
 {
     // Four inputs (port 3 unknown, port 4 disabled) and four outputs (2 and 4 on), in a shuffled order.
@@ -1661,6 +1736,9 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
 
     public bool IsConnected { get; private set; }
     public List<LlrpMessage> SentMessages { get; } = [];
+    /// <summary>Delivers a message the way a reader would send it unasked.</summary>
+    public void Push(LlrpMessage message) => _responses.Writer.TryWrite(message);
+
     public bool AddAccessSpecFails { get; set; }
     public bool SilentAccessReport { get; set; }
 
