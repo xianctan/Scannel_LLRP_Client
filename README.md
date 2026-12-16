@@ -16,13 +16,16 @@ An early implementation of a vendor-neutral UHF RFID reader service. The core ta
 - Per-antenna transmit power, Gen2 RF mode, session, population, and reader-side EPC-prefix filtering
 - Continuous or duration-triggered inventory with automatic ROSpec cleanup
 - Read-only, exact-EPC TID access with bounded AccessSpec cleanup
+- Tag access on an exact EPC: Read, Write, Lock and Kill (up to four operations in one AccessSpec), refused by the
+  service without `confirm` (and, for Kill, `confirmKill` plus the EPC typed again); passwords are 8 hex digits, used
+  for one call, never stored, never in the trace file (`LLRP_TRACE_DIR` blanks them) or in an error text
 - EPC-96 and variable-length EPC tag-report decoding
 - Bounded normalized tag-observation stream
 - Automatic inventory cleanup during application shutdown
 - Self-contained .NET backend bundled as a Tauri sidecar
 - Dependency-free protocol smoke tests
 
-Access operations, GPIO workflows, and vendor extensions are the next milestones.
+GPIO workflows and vendor extensions are the next milestones.
 
 The first Tauri 2 desktop frontend is available in `apps/desktop`. It provides reader connection,
 4/8-port antenna profiles, inventory control, live tag aggregation, read-rate statistics, local EPC
@@ -34,6 +37,13 @@ Reader profiles are retained locally.
 ```sh
 dotnet build LlrpClient.sln
 dotnet run --project tests/Llrp.Protocol.Tests
+```
+
+Check the tag access operations against the Pico reader's LLRP simulator (build `llrp_sim_server` from the Pico
+repository first; the script starts and stops its own simulator and service and prints `all checks passed`):
+
+```sh
+LLRP_SIM_SERVER=/tmp/llrp_h/tools/llrp/llrp_sim_server scripts/check_against_pico_sim.sh
 ```
 
 Run the standalone service for API-only development:
