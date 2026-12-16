@@ -7,6 +7,7 @@ using Llrp.Protocol;
 using Llrp.Transport;
 using Rfid.Core;
 using Rfid.Readers.Llrp;
+using Rfid.Service;
 
 var tests = new (string Name, Action Run)[]
 {
@@ -36,6 +37,8 @@ var tests = new (string Name, Action Run)[]
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed),
     ("Traces every message as one JSON line", TracesEveryMessageAsOneJsonLine),
     ("Validates tag access plans", ValidatesAccessPlans),
+    ("Refuses changing a tag without the confirmation", RefusesUnconfirmedTagChanges),
+    ("Keeps passwords out of errors and text", KeepsPasswordsOutOfText),
     ("Runs two tag operations in one AccessSpec", RunsTwoOperationsInOneAccessSpec),
     ("Leaves nothing behind when the reader refuses an AccessSpec", RefusedAccessSpecLeavesNothing),
     ("Deletes the AccessSpec when the report never comes", MissingAccessReportDeletesTheSpec),
@@ -895,6 +898,85 @@ static void RunsTidReadOperation()
     {
         session.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
+}
+
+static string ParserEpc() => "A1A1A1A1A1A1A1A1A1A1A1A1";
+
+static AccessRequest ParserRequest(AccessOperationRequest operation, bool confirm = false, bool confirmKill = false, string? confirmEpc = null) =>
+    new(7, ParserEpc(), [operation], 1, 1001, confirm, confirmKill, confirmEpc);
+
+static AccessRequestException Refused(AccessRequest request)
+{
+    try
+    {
+        AccessRequestParser.Parse(request);
+    }
+    catch (AccessRequestException exception)
+    {
+        return exception;
+    }
+    throw new InvalidOperationException("The request was not refused.");
+}
+
+static void RefusesUnconfirmedTagChanges()
+{
+    var read = new AccessOperationRequest("read", 1, "tid", 0, 6);
+    var write = new AccessOperationRequest("write", 2, "user", 0, DataHex: "CAFEBEEF", AccessPassword: "00000000");
+    var @lock = new AccessOperationRequest("lock", 3, Locks: [new AccessLockRequest("user", "unlock")]);
+    var kill = new AccessOperationRequest("kill", 4, KillPassword: "11111111");
+
+    // A read needs no confirmation.
+    Equal(1, AccessRequestParser.Parse(ParserRequest(read)).Operations.Count);
+
+    foreach (var operation in new[] { write, @lock, kill })
+    {
+        var refusal = Refused(ParserRequest(operation));
+        Equal(403, refusal.StatusCode);
+        Equal("confirmation_required", refusal.Code);
+    }
+    // One read next to a write does not make the plan harmless.
+    var mixed = new AccessRequest(7, ParserEpc(), [read, write], 1, 1001);
+    Equal(403, Refused(mixed).StatusCode);
+    Equal(2, AccessRequestParser.Parse(mixed with { Confirm = true }).Operations.Count);
+
+    // A write and a lock go through with confirm; a kill also needs confirmKill and the EPC typed again.
+    Equal(1, AccessRequestParser.Parse(ParserRequest(write, confirm: true)).Operations.Count);
+    Equal(1, AccessRequestParser.Parse(ParserRequest(@lock, confirm: true)).Operations.Count);
+    Equal(403, Refused(ParserRequest(kill, confirm: true)).StatusCode);
+    Equal(403, Refused(ParserRequest(kill, confirm: true, confirmKill: true)).StatusCode);
+    Equal(403, Refused(ParserRequest(kill, confirm: true, confirmKill: true, confirmEpc: "A1A1A1A1A1A1A1A1A1A1A1A2")).StatusCode);
+    Equal(403, Refused(ParserRequest(kill, confirm: false, confirmKill: true, confirmEpc: ParserEpc())).StatusCode);
+    var killPlan = AccessRequestParser.Parse(ParserRequest(kill, confirm: true, confirmKill: true, confirmEpc: ParserEpc().ToLowerInvariant()));
+    True(killPlan.Kills, "The confirmed plan has no kill.");
+    Equal(0x11111111u, ((KillOperation)killPlan.Operations[0]).KillPassword);
+}
+
+static void KeepsPasswordsOutOfText()
+{
+    // Bad passwords are a 400 whose text does not repeat what was typed.
+    foreach (var bad in new[] { "DEADBEE", "DEADBEEF0", "DEADBEEG", "12 45678" })
+    {
+        var refusal = Refused(ParserRequest(new AccessOperationRequest("read", 1, "tid", 0, 2, AccessPassword: bad)));
+        Equal(400, refusal.StatusCode);
+        True(!refusal.Message.Contains(bad.Trim(), StringComparison.OrdinalIgnoreCase), "The error repeats the password.");
+    }
+    Equal(400, Refused(ParserRequest(new AccessOperationRequest("kill", 1))).StatusCode);
+    Equal(400, Refused(ParserRequest(new AccessOperationRequest("read", 1, "7", 0, 2))).StatusCode);
+    Equal(400, Refused(ParserRequest(new AccessOperationRequest("erase", 1))).StatusCode);
+    Equal(400, Refused(new AccessRequest(7, ParserEpc(), [], 1, 1001)).StatusCode);
+    Equal(400, Refused(ParserRequest(new AccessOperationRequest("read", 1, "tid", 0, 99))).StatusCode);
+
+    var operation = new AccessOperationRequest("write", 2, "user", 0, DataHex: "CAFEBEEF", AccessPassword: "DEADBEEF");
+    var killOperation = new AccessOperationRequest("kill", 4, KillPassword: "C0FFEE11");
+    var request = new AccessRequest(7, ParserEpc(), [operation, killOperation], 1, 1001, true, true, ParserEpc());
+    var plan = AccessRequestParser.Parse(request);
+    foreach (var text in new[] { operation.ToString(), killOperation.ToString(), plan.ToString(), string.Join(" ", plan.Operations.Select(o => o.ToString())) })
+    {
+        True(!text.Contains("DEADBEEF", StringComparison.OrdinalIgnoreCase) && !text.Contains("C0FFEE11", StringComparison.OrdinalIgnoreCase) &&
+             !text.Contains("3735928559") && !text.Contains("3237998097"), "A password is in the text of a request or plan.");
+    }
+    var accessPassword = ((WriteOperation)plan.Operations[0]).AccessPassword;
+    Equal(0xDEADBEEFu, accessPassword);
 }
 
 static LlrpReaderSession OpenAccessSession(SimulatedLlrpConnection connection)

@@ -6,6 +6,7 @@ using Llrp.Protocol;
 using Llrp.Transport;
 using Rfid.Core;
 using Rfid.Readers.Llrp;
+using Rfid.Service;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton(new ReaderSessionRegistry(builder.Configuration["LLRP_TRACE_DIR"]));
@@ -219,6 +220,49 @@ app.MapPost("/api/readers/{readerId}/tid/read", async (
             TimeSpan.FromSeconds(5),
             cancellationToken);
         return Results.Ok(result);
+    }
+    catch (KeyNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+    catch (TimeoutException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status504GatewayTimeout);
+    }
+    catch (LlrpProtocolException exception)
+    {
+        return Results.Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+    }
+});
+
+app.MapPost("/api/readers/{readerId}/access", async (
+    string readerId,
+    AccessRequest request,
+    ReaderSessionRegistry registry,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        // Parsing and the confirmation check come first: nothing reaches the reader or its session unless both pass.
+        var plan = AccessRequestParser.Parse(request);
+        var session = registry.GetSession(readerId);
+        var result = await session.ExecuteAccessAsync(
+            plan,
+            TimeSpan.FromSeconds(5),
+            cancellationToken: cancellationToken);
+        return Results.Ok(result);
+    }
+    catch (AccessRequestException exception)
+    {
+        return Results.Json(new { error = exception.Code, message = exception.Message }, statusCode: exception.StatusCode);
     }
     catch (KeyNotFoundException exception)
     {

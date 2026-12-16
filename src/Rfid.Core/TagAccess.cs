@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Rfid.Core;
 
 public enum TagMemoryBank : byte { Reserved = 0, Epc = 1, Tid = 2, User = 3 }
@@ -18,18 +20,39 @@ public abstract record TagOperation(ushort OpSpecId)
 public sealed record ReadOperation(ushort OpSpecId, TagMemoryBank Bank, ushort WordPointer, ushort WordCount, uint AccessPassword = 0)
     : TagOperation(OpSpecId)
 {
+    // The generated ToString would print the password: print everything else.
+    protected override bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append($"OpSpecId = {OpSpecId}, Bank = {Bank}, WordPointer = {WordPointer}, WordCount = {WordCount}");
+        return true;
+    }
+
     public override string Kind => "read";
 }
 
 public sealed record WriteOperation(ushort OpSpecId, TagMemoryBank Bank, ushort WordPointer, string DataHex, uint AccessPassword = 0)
     : TagOperation(OpSpecId)
 {
+    // The generated ToString would print the password: print everything else.
+    protected override bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append($"OpSpecId = {OpSpecId}, Bank = {Bank}, WordPointer = {WordPointer}, DataHex = {DataHex}");
+        return true;
+    }
+
     public override string Kind => "write";
 }
 
 public sealed record LockOperation(ushort OpSpecId, IReadOnlyList<LockSetting> Locks, uint AccessPassword = 0)
     : TagOperation(OpSpecId)
 {
+    // The generated ToString would print the password: print everything else.
+    protected override bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append($"OpSpecId = {OpSpecId}, Locks = {string.Join('/', Locks.Select(setting => setting.Field + ":" + setting.Privilege))}");
+        return true;
+    }
+
     public override string Kind => "lock";
 }
 
@@ -37,6 +60,13 @@ public sealed record LockSetting(LockField Field, LockPrivilege Privilege);
 
 public sealed record KillOperation(ushort OpSpecId, uint KillPassword) : TagOperation(OpSpecId)
 {
+    // The generated ToString would print the password: print everything else.
+    protected override bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append($"OpSpecId = {OpSpecId}");
+        return true;
+    }
+
     public override string Kind => "kill";
 }
 
