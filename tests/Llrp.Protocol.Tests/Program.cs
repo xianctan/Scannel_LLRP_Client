@@ -36,6 +36,9 @@ var tests = new (string Name, Action Run)[]
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed),
     ("Traces every message as one JSON line", TracesEveryMessageAsOneJsonLine),
     ("Validates tag access plans", ValidatesAccessPlans),
+    ("Encodes tag operations like the Pico reader's independent vectors", EncodesTagOperationsLikeThePicoVectors),
+    ("Decodes the results of every kind of operation", DecodesAccessResults),
+    ("Refuses damaged access results", RefusesDamagedAccessResults),
     ("Asks the reader for the AccessSpecID in tag reports", AsksForAccessSpecId),
     ("Does not trace the passwords of an AccessSpec", TraceHidesAccessPasswords),
     ("Encodes a periodic ROSpec start", EncodesPeriodicStart),
@@ -951,6 +954,115 @@ static void ValidatesAccessPlans()
     Equal("no response from the tag", TagAccessCodes.Name("lock", 3));
     Equal("no response from the tag", TagAccessCodes.Name("kill", 4));
     True(TagAccessCodes.Name("read", 7) is null && TagAccessCodes.Name("lock", 5) is null, "An undefined code has a name.");
+}
+
+static string OperationHex(TagAccessPlan plan, LlrpParameterType type)
+{
+    var accessSpec = LlrpTlvParameterCodec.DecodeMany(LlrpAccessMessageBuilder.BuildAddAccessSpec(plan).Span).Single();
+    var parts = LlrpTlvParameterCodec.DecodeMany(accessSpec.Value.Span[12..]);
+    var command = parts.Single(part => part.Type == (ushort)LlrpParameterType.AccessCommand);
+    var operation = LlrpTlvParameterCodec.DecodeMany(command.Value.Span).Single(part => part.Type == (ushort)type);
+    return Convert.ToHexString(LlrpTlvParameterCodec.Encode(operation));
+}
+
+static void EncodesTagOperationsLikeThePicoVectors()
+{
+    // The expected bytes are the OpSpec parameters of the ADD_ACCESSSPEC vectors that the Pico reader's library accepts
+    // (firmware_v2/libs/llrp/tests/llrp_vectors_access.h: ok_read_epc, ok_write_user, ok_lock_five_payloads, ok_kill), which
+    // were made by an independent Python implementation written from the figures of the standard.
+    const string epc = "A1A1A1A1A1A1A1A1A1A1A1A1";
+    TagAccessPlan Plan(TagOperation operation) => new(1, epc, [operation]);
+    Equal("0155000F" + "0001" + "00000000" + "40" + "0002" + "0006",
+        OperationHex(Plan(new ReadOperation(1, TagMemoryBank.Epc, 2, 6)), LlrpParameterType.C1G2Read));
+    Equal("01560013" + "0002" + "DEADBEEF" + "C0" + "0000" + "0002" + "11112222",
+        OperationHex(Plan(new WriteOperation(2, TagMemoryBank.User, 0, "11112222", 0xDEADBEEF)), LlrpParameterType.C1G2Write));
+    Equal("01580028" + "0004" + "0000CAFE" + "01590006" + "0000" + "01590006" + "0101" + "01590006" + "0202" + "01590006" + "0303" + "01590006" + "0104",
+        OperationHex(Plan(new LockOperation(4, [
+            new LockSetting(LockField.KillPassword, LockPrivilege.ReadWrite),
+            new LockSetting(LockField.AccessPassword, LockPrivilege.PermaLock),
+            new LockSetting(LockField.Epc, LockPrivilege.PermaUnlock),
+            new LockSetting(LockField.Tid, LockPrivilege.Unlock),
+            new LockSetting(LockField.User, LockPrivilege.PermaLock)], 0xCAFE)), LlrpParameterType.C1G2Lock));
+    Equal("0157000A" + "0003" + "12345678",
+        OperationHex(Plan(new KillOperation(3, 0x12345678)), LlrpParameterType.C1G2Kill));
+
+    // Four operations in one AccessSpec keep their order after the tag spec.
+    var accessSpec = LlrpTlvParameterCodec.DecodeMany(LlrpAccessMessageBuilder.BuildAddAccessSpec(new TagAccessPlan(9, epc, [
+        new ReadOperation(1, TagMemoryBank.Tid, 0, 6),
+        new WriteOperation(2, TagMemoryBank.User, 0, "CAFE"),
+        new LockOperation(3, [new LockSetting(LockField.User, LockPrivilege.Unlock)]),
+        new KillOperation(4, 1)])).Span).Single();
+    var command = LlrpTlvParameterCodec.DecodeMany(accessSpec.Value.Span[12..]).Single(part => part.Type == (ushort)LlrpParameterType.AccessCommand);
+    var types = LlrpTlvParameterCodec.DecodeMany(command.Value.Span).Select(part => part.Type).ToArray();
+    True(types.SequenceEqual(new[]
+    {
+        (ushort)LlrpParameterType.C1G2TagSpec, (ushort)LlrpParameterType.C1G2Read, (ushort)LlrpParameterType.C1G2Write,
+        (ushort)LlrpParameterType.C1G2Lock, (ushort)LlrpParameterType.C1G2Kill
+    }), "The operations are not in order after the tag spec.");
+}
+
+static byte[] AccessReport(string epcAndSpecHex, params string[] resultsHex)
+{
+    var inner = epcAndSpecHex + string.Concat(resultsHex);
+    return Convert.FromHexString(Tlv(LlrpParameterType.TagReportData, inner));
+}
+
+static LlrpMessage ReportMessage(byte[] payload) => new(LlrpVersion.Version1_0_1, LlrpMessageType.RoAccessReport, 1, payload);
+
+static string ReportHead() => "8D" + "300833B2DDD9014000000001" + "90" + "00000007";
+
+static void DecodesAccessResults()
+{
+    var report = AccessReport(
+        ReportHead(),
+        Tlv(LlrpParameterType.C1G2ReadOpSpecResult, "00" + "0001" + "0002" + "11001101"),
+        Tlv(LlrpParameterType.C1G2WriteOpSpecResult, "00" + "0002" + "0002"),
+        Tlv(LlrpParameterType.C1G2LockOpSpecResult, "00" + "0003"),
+        Tlv(LlrpParameterType.C1G2KillOpSpecResult, "04" + "0004"));
+    var decoded = LlrpAccessResultDecoder.Decode(ReportMessage(report)).Single();
+    Equal((uint)7, decoded.AccessSpecId);
+    Equal("300833B2DDD9014000000001", decoded.Epc);
+    Equal(4, decoded.Results.Count);
+    Equal("read", decoded.Results[0].Kind);
+    Equal("11001101", decoded.Results[0].DataHex);
+    Equal((ushort)2, decoded.Results[0].Words);
+    Equal("write", decoded.Results[1].Kind);
+    Equal((ushort)2, decoded.Results[1].Words);
+    Equal("lock", decoded.Results[2].Kind);
+    Equal("success", decoded.Results[2].CodeName);
+    Equal("kill", decoded.Results[3].Kind);
+    Equal((byte)4, decoded.Results[3].Code);
+    Equal("no response from the tag", decoded.Results[3].CodeName);
+    True(decoded.Results.Select(result => result.OpSpecId).SequenceEqual(new ushort[] { 1, 2, 3, 4 }), "The results are not in the order of the operations.");
+
+    // A failed read carries no data, and a plain inventory report carries no results at all.
+    var failed = LlrpAccessResultDecoder.Decode(ReportMessage(AccessReport(
+        ReportHead(), Tlv(LlrpParameterType.C1G2ReadOpSpecResult, "05" + "0001" + "0000")))).Single();
+    Equal("memory locked", failed.Results.Single().CodeName);
+    True(failed.Results.Single().DataHex is null, "A failed read has data.");
+    Equal(0, LlrpAccessResultDecoder.Decode(ReportMessage(AccessReport(ReportHead()))).Count);
+
+    // The TID view still sees the read.
+    var tid = LlrpTidReadResultDecoder.Decode(ReportMessage(report)).Single();
+    Equal(TidReadStatus.Success, tid.Status);
+    Equal("11001101", tid.Tid);
+}
+
+static void RefusesDamagedAccessResults()
+{
+    LlrpMessage Report(params string[] results) => ReportMessage(AccessReport(ReportHead(), results));
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(Report(Tlv(LlrpParameterType.C1G2ReadOpSpecResult, "00" + "0001" + "0002" + "1100"))));
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(Report(Tlv(LlrpParameterType.C1G2ReadOpSpecResult, "07" + "0001" + "0000"))));
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(Report(Tlv(LlrpParameterType.C1G2WriteOpSpecResult, "07" + "0001" + "0000"))));
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(Report(Tlv(LlrpParameterType.C1G2LockOpSpecResult, "05" + "0001"))));
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(Report(Tlv(LlrpParameterType.C1G2KillOpSpecResult, "06" + "0001"))));
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(Report(Tlv(LlrpParameterType.C1G2KillOpSpecResult, "00"))));
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(Report(Tlv(LlrpParameterType.C1G2LockOpSpecResult, "00" + "0001" + "00"))));
+    // No AccessSpecID: the report cannot be tied to a request.
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(ReportMessage(AccessReport(
+        "8D" + "300833B2DDD9014000000001", Tlv(LlrpParameterType.C1G2LockOpSpecResult, "00" + "0001")))));
+    Throws<LlrpProtocolException>(() => LlrpAccessResultDecoder.Decode(
+        new LlrpMessage(LlrpVersion.Version1_0_1, LlrpMessageType.GetReaderConfigResponse, 1, ReadOnlyMemory<byte>.Empty)));
 }
 
 static void AsksForAccessSpecId()

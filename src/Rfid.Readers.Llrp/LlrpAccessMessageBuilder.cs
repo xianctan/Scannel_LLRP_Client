@@ -20,7 +20,22 @@ public static class LlrpAccessMessageBuilder
             throw new ArgumentOutOfRangeException(nameof(plan), "OpSpec ID zero is reserved by this client.");
         }
 
-        var epc = DecodeEpc(plan.Epc);
+        return BuildAddAccessSpec(ToAccessPlan(plan));
+    }
+
+    public static TagAccessPlan ToAccessPlan(TidReadPlan plan) => new(
+        plan.AccessSpecId,
+        plan.Epc,
+        [new ReadOperation(plan.OpSpecId, TagMemoryBank.Tid, plan.WordPointer, plan.WordCount)],
+        plan.AntennaId,
+        plan.RoSpecId);
+
+    public static ReadOnlyMemory<byte> BuildAddAccessSpec(TagAccessPlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        plan.Validate();
+
+        var epc = HexBytes.Parse(plan.Epc, "The target EPC", ushort.MaxValue / 8);
         var bitCount = checked((ushort)(epc.Length * 8));
         var targetValue = new byte[7 + (epc.Length * 2)];
         targetValue[0] = 0x60; // EPC memory bank and Match=true.
@@ -32,16 +47,9 @@ public static class LlrpAccessMessageBuilder
         var target = EncodeTlv((ushort)LlrpParameterType.C1G2TargetTag, targetValue);
         var tagSpec = EncodeTlv((ushort)LlrpParameterType.C1G2TagSpec, target);
 
-        var readValue = new byte[11];
-        BinaryPrimitives.WriteUInt16BigEndian(readValue, plan.OpSpecId);
-        // Access password remains zero for this read-only first milestone.
-        readValue[6] = 0x80; // TID memory bank.
-        BinaryPrimitives.WriteUInt16BigEndian(readValue.AsSpan(7), plan.WordPointer);
-        BinaryPrimitives.WriteUInt16BigEndian(readValue.AsSpan(9), plan.WordCount);
-        var read = EncodeTlv((ushort)LlrpParameterType.C1G2Read, readValue);
-        var accessCommand = EncodeTlv(
-            (ushort)LlrpParameterType.AccessCommand,
-            Concat(tagSpec, read));
+        var parts = new List<ReadOnlyMemory<byte>> { tagSpec };
+        parts.AddRange(plan.Operations.Select(operation => (ReadOnlyMemory<byte>)EncodeOperation(operation)));
+        var accessCommand = EncodeTlv((ushort)LlrpParameterType.AccessCommand, Concat(parts.ToArray()));
 
         var stopValue = new byte[3];
         stopValue[0] = 1; // Stop and automatically delete after one execution.
@@ -60,6 +68,55 @@ public static class LlrpAccessMessageBuilder
             Concat(fixedValue, stopTrigger, accessCommand, report));
     }
 
+    private static byte[] EncodeOperation(TagOperation operation)
+    {
+        switch (operation)
+        {
+            case ReadOperation read:
+            {
+                var value = new byte[11];
+                BinaryPrimitives.WriteUInt16BigEndian(value, read.OpSpecId);
+                BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(2), read.AccessPassword);
+                value[6] = (byte)((byte)read.Bank << 6);
+                BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(7), read.WordPointer);
+                BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(9), read.WordCount);
+                return EncodeTlv((ushort)LlrpParameterType.C1G2Read, value);
+            }
+            case WriteOperation write:
+            {
+                var data = HexBytes.Parse(write.DataHex, "The write data", 64);
+                var value = new byte[11 + data.Length];
+                BinaryPrimitives.WriteUInt16BigEndian(value, write.OpSpecId);
+                BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(2), write.AccessPassword);
+                value[6] = (byte)((byte)write.Bank << 6);
+                BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(7), write.WordPointer);
+                BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(9), (ushort)(data.Length / 2));
+                data.CopyTo(value, 11);
+                return EncodeTlv((ushort)LlrpParameterType.C1G2Write, value);
+            }
+            case LockOperation lockOperation:
+            {
+                var head = new byte[6];
+                BinaryPrimitives.WriteUInt16BigEndian(head, lockOperation.OpSpecId);
+                BinaryPrimitives.WriteUInt32BigEndian(head.AsSpan(2), lockOperation.AccessPassword);
+                var payloads = lockOperation.Locks
+                    .Select(setting => EncodeTlv((ushort)LlrpParameterType.C1G2LockPayload, new[] { (byte)setting.Privilege, (byte)setting.Field }))
+                    .ToList();
+                payloads.Insert(0, head);
+                return EncodeTlv((ushort)LlrpParameterType.C1G2Lock, Concat(payloads.Select(payload => (ReadOnlyMemory<byte>)payload).ToArray()));
+            }
+            case KillOperation kill:
+            {
+                var value = new byte[6];
+                BinaryPrimitives.WriteUInt16BigEndian(value, kill.OpSpecId);
+                BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(2), kill.KillPassword);
+                return EncodeTlv((ushort)LlrpParameterType.C1G2Kill, value);
+            }
+            default:
+                throw new ArgumentException($"Unsupported operation {operation.GetType().Name}.", nameof(operation));
+        }
+    }
+
     public static ReadOnlyMemory<byte> BuildAccessSpecId(uint accessSpecId)
     {
         if (accessSpecId == 0)
@@ -70,22 +127,6 @@ public static class LlrpAccessMessageBuilder
         var value = new byte[4];
         BinaryPrimitives.WriteUInt32BigEndian(value, accessSpecId);
         return value;
-    }
-
-    private static byte[] DecodeEpc(string epc)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(epc);
-        var normalized = new string(epc.Where(character => !char.IsWhiteSpace(character) && character is not '-' and not ':').ToArray());
-        if (normalized.Length == 0 || normalized.Length % 2 != 0 || normalized.Any(character => !Uri.IsHexDigit(character)))
-        {
-            throw new ArgumentException("The target EPC must contain a whole number of hexadecimal bytes.", nameof(epc));
-        }
-        if (normalized.Length / 2 > ushort.MaxValue / 8)
-        {
-            throw new ArgumentOutOfRangeException(nameof(epc), "The target EPC exceeds the LLRP bit-count field.");
-        }
-
-        return Convert.FromHexString(normalized);
     }
 
     private static byte[] EncodeTlv(ushort type, ReadOnlyMemory<byte> value) =>
