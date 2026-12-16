@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { locateBackend, RfidApi, type ReaderSnapshot, type TagObservation } from "./api";
+import { IoPanel } from "./IoPanel";
 import { TagTools } from "./TagTools";
 import { lastProfile, loadProfiles, saveProfile, type ReaderProfile } from "./profiles";
 import "./App.css";
@@ -41,6 +42,11 @@ function App() {
   const [epcPrefix, setEpcPrefix] = useState("");
   const [includeMatchingEpcs, setIncludeMatchingEpcs] = useState(true);
   const [inventoryDurationSeconds, setInventoryDurationSeconds] = useState<number | null>(null);
+  const [startInput, setStartInput] = useState<number | null>(null);
+  const [startLevel, setStartLevel] = useState<"high" | "low">("high");
+  const [stopInput, setStopInput] = useState<number | null>(null);
+  const [stopLevel, setStopLevel] = useState<"high" | "low">("low");
+  const [stopTimeoutSeconds, setStopTimeoutSeconds] = useState(0);
   const [selectedEpc, setSelectedEpc] = useState<string | null>(null);
   const [tidBusy, setTidBusy] = useState(false);
   const [tidError, setTidError] = useState<string | null>(null);
@@ -51,6 +57,8 @@ function App() {
   const activeRoSpecId = reader?.activeRoSpecIds[0];
   const inventoryRunning = activeRoSpecId !== undefined;
   const antennaCount = reader?.capabilities?.maximumAntennas ?? profileAntennaCount;
+  const gpiCount = reader?.capabilities?.gpiCount ?? 0;
+  const gpoCount = reader?.capabilities?.gpoCount ?? 0;
   const regulatory = reader?.capabilities?.regulatory;
   const powerLevels = regulatory?.transmitPowerLevels ?? [];
   const rfModes = regulatory?.rfModes ?? [];
@@ -271,6 +279,9 @@ function App() {
       if (normalizedPrefix && !/^[0-9a-f]+$/i.test(normalizedPrefix)) {
         throw new Error("The EPC prefix must contain only hexadecimal digits.");
       }
+      if (stopTimeoutSeconds < 0 || !Number.isInteger(stopTimeoutSeconds)) {
+        throw new Error("The stop timeout is a whole number of seconds (0 for none).");
+      }
       if (normalizedPrefix && gen2Target !== null) {
         throw new Error("EPC filtering cannot yet be combined with target A/B selection.");
       }
@@ -292,7 +303,13 @@ function App() {
           target: gen2Target,
         },
         normalizedPrefix ? { prefixHex: normalizedPrefix, includeMatches: includeMatchingEpcs } : null,
-        inventoryDurationSeconds === null ? null : inventoryDurationSeconds * 1000,
+        stopInput === null && inventoryDurationSeconds !== null ? inventoryDurationSeconds * 1000 : null,
+        startInput === null ? null : { port: startInput, high: startLevel === "high" },
+        stopInput === null ? null : {
+          port: stopInput,
+          high: stopLevel === "high",
+          timeoutMilliseconds: stopTimeoutSeconds * 1000,
+        },
       );
       setReader(snapshot);
       persistProfile();
@@ -567,6 +584,63 @@ function App() {
                 </select>
                 <small>Reader stops automatically; the ROSpec is then removed</small>
               </div>
+              <div>
+                <span>START ON INPUT</span>
+                <div className="trigger-row">
+                  <select
+                    className="power-select"
+                    aria-label="Start trigger input"
+                    value={startInput ?? ""}
+                    onChange={(event) => setStartInput(event.target.value === "" ? null : Number(event.target.value))}
+                    disabled={inventoryRunning || gpiCount === 0}
+                  >
+                    <option value="">Start immediately</option>
+                    {Array.from({ length: gpiCount }, (_, index) => index + 1).map((port) => <option key={port} value={port}>Input {port}</option>)}
+                  </select>
+                  <select
+                    className="power-select"
+                    aria-label="Start trigger level"
+                    value={startLevel}
+                    onChange={(event) => setStartLevel(event.target.value as "high" | "low")}
+                    disabled={inventoryRunning || startInput === null}
+                  >
+                    <option value="high">goes high</option>
+                    <option value="low">goes low</option>
+                  </select>
+                </div>
+                <small>{gpiCount === 0 ? "This reader has no inputs." : startInput === null ? "Reading begins when you press Start." : `The reader waits for input ${startInput} to go ${startLevel}; it must change, not just be ${startLevel}.`}</small>
+              </div>
+              <div>
+                <span>STOP ON INPUT</span>
+                <div className="trigger-row">
+                  <select
+                    className="power-select"
+                    aria-label="Stop trigger input"
+                    value={stopInput ?? ""}
+                    onChange={(event) => setStopInput(event.target.value === "" ? null : Number(event.target.value))}
+                    disabled={inventoryRunning || gpiCount === 0}
+                  >
+                    <option value="">Duration only</option>
+                    {Array.from({ length: gpiCount }, (_, index) => index + 1).map((port) => <option key={port} value={port}>Input {port}</option>)}
+                  </select>
+                  <select
+                    className="power-select"
+                    aria-label="Stop trigger level"
+                    value={stopLevel}
+                    onChange={(event) => setStopLevel(event.target.value as "high" | "low")}
+                    disabled={inventoryRunning || stopInput === null}
+                  >
+                    <option value="low">goes low</option>
+                    <option value="high">goes high</option>
+                  </select>
+                </div>
+                {stopInput !== null && (
+                  <label className="trigger-timeout">Also stop after (seconds, 0 = never)
+                    <input type="number" min={0} step={1} value={stopTimeoutSeconds} onChange={(event) => setStopTimeoutSeconds(Number(event.target.value))} disabled={inventoryRunning} />
+                  </label>
+                )}
+                <small>{gpiCount === 0 ? "This reader has no inputs." : stopInput === null ? "" : "Start on one level and stop on the other for press-and-hold reading."}</small>
+              </div>
             </div>
             {rfModes.length > 0 && (
               <details className="rf-mode-panel">
@@ -632,6 +706,12 @@ function App() {
                 </div>
               )}
             </div>
+            {gpiCount + gpoCount > 0 && (
+              <IoPanel api={api} readerId={readerId} connected={connected} inputCount={gpiCount} outputCount={gpoCount} />
+            )}
+            {inventoryRunning && startInput !== null && tags.size === 0 && (
+              <p className="antenna-warning">Waiting for input {startInput} to go {startLevel}. Tags appear after the change.</p>
+            )}
             <button className={inventoryRunning ? "stop-button" : "start-button"} onClick={inventoryRunning ? stopInventory : startInventory} disabled={!connected || busy}>
               <span>{inventoryRunning ? "■" : "▶"}</span>{inventoryRunning ? "Stop inventory" : "Start inventory"}
             </button>

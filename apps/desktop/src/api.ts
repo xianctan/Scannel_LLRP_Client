@@ -134,6 +134,24 @@ export interface TidReadResult {
   tid: string | null;
 }
 
+export interface GpiInput { port: number; enabled: boolean; state: "low" | "high" | "unknown" }
+export interface GpoOutput { port: number; on: boolean }
+export interface GpioState { inputs: GpiInput[]; outputs: GpoOutput[] }
+
+/** An event the reader reported: an input change, or the start or end of a ROSpec or AISpec. */
+export interface ReaderEvent {
+  kind: "gpi" | "rospec" | "aispec";
+  timestampMicroseconds: number | null;
+  port: number | null;
+  high: boolean | null;
+  name: string | null;
+  roSpecId: number | null;
+  specIndex: number | null;
+}
+
+/** An input and the level that triggers: an edge to high (or low). */
+export interface GpiTrigger { port: number; high: boolean; timeoutMilliseconds?: number }
+
 export type TagBank = "reserved" | "epc" | "tid" | "user";
 export type LockFieldName = "killPassword" | "accessPassword" | "epc" | "tid" | "user";
 export type LockPrivilegeName = "readWrite" | "permaLock" | "permaUnlock" | "unlock";
@@ -229,11 +247,13 @@ export class RfidApi {
     singulation: Gen2SingulationSettings | null,
     epcFilter: Gen2EpcFilter | null,
     durationMilliseconds: number | null,
+    gpiStart: GpiTrigger | null = null,
+    gpiStop: GpiTrigger | null = null,
   ): Promise<ReaderSnapshot> {
     const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/inventory/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings, rfModeIdentifier, singulation, epcFilter, durationMilliseconds }),
+      body: JSON.stringify({ roSpecId, antennaIds, reportEveryTags: 1, antennaPowerSettings, rfModeIdentifier, singulation, epcFilter, durationMilliseconds, gpiStart, gpiStop }),
     });
     if (!response.ok) throw await responseError(response);
     return response.json();
@@ -259,6 +279,52 @@ export class RfidApi {
     });
     if (!response.ok) throw await responseError(response);
     return response.json();
+  }
+
+  async gpio(readerId: string): Promise<GpioState> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/gpio`);
+    if (!response.ok) throw await responseError(response);
+    return response.json();
+  }
+
+  /** The caller has already asked the person: the service refuses without confirm. */
+  async setOutput(readerId: string, port: number, on: boolean): Promise<GpioState> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/gpo/${port}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on, confirm: true }),
+    });
+    if (!response.ok) throw await responseError(response);
+    return response.json();
+  }
+
+  async enableEvents(readerId: string): Promise<void> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ gpi: true, rospec: true, aispec: true }),
+    });
+    if (!response.ok) throw await responseError(response);
+  }
+
+  async streamEvents(readerId: string, signal: AbortSignal, onEvents: (events: ReaderEvent[]) => void): Promise<void> {
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/notifications`, { signal });
+    if (!response.ok) throw await responseError(response);
+    if (!response.body) throw new Error("The event stream returned no response body.");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const message = JSON.parse(line) as { events?: ReaderEvent[] | null };
+        if (message.events && message.events.length > 0) onEvents(message.events);
+      }
+    }
   }
 
   async accessTag(readerId: string, request: AccessRequest): Promise<AccessResult> {
