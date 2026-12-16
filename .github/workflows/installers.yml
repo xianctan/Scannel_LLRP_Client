@@ -36,6 +36,11 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The repository's NuGet.Config has no sources (restores are offline for development). The self-contained sidecar
+      # needs the .NET runtime packs, so this job, and only this job's checkout, adds nuget.org.
+      - name: Allow package restore from nuget.org
+        run: dotnet nuget add source https://api.nuget.org/v3/index.json --name nuget.org
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
