@@ -1,6 +1,7 @@
 const PROFILES_KEY = "llrp.reader-profiles.v1";
 const LAST_PROFILE_KEY = "llrp.last-reader-profile.v1";
 
+// A profile never holds a tag password (access or kill): passwords exist only in the tag tools form, for one call.
 export interface ReaderProfile {
   readerId: string;
   host: string;

@@ -134,10 +134,55 @@ export interface TidReadResult {
   tid: string | null;
 }
 
+export type TagBank = "reserved" | "epc" | "tid" | "user";
+export type LockFieldName = "killPassword" | "accessPassword" | "epc" | "tid" | "user";
+export type LockPrivilegeName = "readWrite" | "permaLock" | "permaUnlock" | "unlock";
+
+/**
+ * One operation of a tag access. The passwords are 8 hex digits for this one call: they are never stored
+ * (not in the reader profiles, not in local storage) and the form clears them after every call.
+ */
+export interface AccessOperation {
+  kind: "read" | "write" | "lock" | "kill";
+  opSpecId: number;
+  bank?: TagBank;
+  wordPointer?: number;
+  wordCount?: number;
+  dataHex?: string;
+  locks?: { field: LockFieldName; privilege: LockPrivilegeName }[];
+  accessPassword?: string;
+  killPassword?: string;
+}
+
+export interface AccessRequest {
+  epc: string;
+  antennaId: number;
+  roSpecId: number;
+  operations: AccessOperation[];
+  confirm?: boolean;
+  confirmKill?: boolean;
+  confirmEpc?: string;
+}
+
+export interface AccessOperationResult {
+  opSpecId: number;
+  kind: "read" | "write" | "lock" | "kill";
+  code: number;
+  codeName: string;
+  words: number;
+  dataHex: string | null;
+}
+
+export interface AccessResult {
+  accessSpecId: number;
+  epc: string;
+  results: AccessOperationResult[];
+}
+
 async function responseError(response: Response): Promise<Error> {
   try {
-    const body = await response.json() as { detail?: string; error?: string; title?: string };
-    return new Error(body.detail ?? body.error ?? body.title ?? `Request failed (${response.status})`);
+    const body = await response.json() as { detail?: string; error?: string; message?: string; title?: string };
+    return new Error(body.detail ?? body.message ?? body.error ?? body.title ?? `Request failed (${response.status})`);
   } catch {
     return new Error(`Request failed (${response.status} ${response.statusText})`);
   }
@@ -211,6 +256,17 @@ export class RfidApi {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ accessSpecId, epc, antennaId, roSpecId, opSpecId: 1, wordPointer: 0, wordCount: 2 }),
+    });
+    if (!response.ok) throw await responseError(response);
+    return response.json();
+  }
+
+  async accessTag(readerId: string, request: AccessRequest): Promise<AccessResult> {
+    const accessSpecId = (Date.now() >>> 0) || 1;
+    const response = await fetch(`${this.baseUrl}/api/readers/${encodeURIComponent(readerId)}/access`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accessSpecId, ...request }),
     });
     if (!response.ok) throw await responseError(response);
     return response.json();

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { locateBackend, RfidApi, type ReaderSnapshot, type TagObservation } from "./api";
+import { TagTools } from "./TagTools";
 import { lastProfile, loadProfiles, saveProfile, type ReaderProfile } from "./profiles";
 import "./App.css";
 
@@ -674,6 +675,15 @@ function App() {
                   {tidBusy ? "Reading TID…" : selectedTag.tid ? "Read TID again" : "Read TID"}
                 </button>
                 {!inventoryRunning && <small className="tid-hint">Start inventory before reading tag memory.</small>}
+                <TagTools
+                  key={selectedTag.epc}
+                  api={api}
+                  readerId={readerId}
+                  epc={selectedTag.epc}
+                  antennaId={selectedTag.antennaId ?? 0}
+                  roSpecId={activeRoSpecId ?? DEFAULT_ROSPEC_ID}
+                  inventoryRunning={inventoryRunning}
+                />
               </div>
             )}
             <div className="tag-table-wrap">
