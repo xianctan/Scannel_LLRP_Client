@@ -1,6 +1,6 @@
 [package]
 name = "llrp-client-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-platform LLRP UHF RFID reader console"
 authors = ["Xiappy"]
 edition = "2024"
