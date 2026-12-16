@@ -36,6 +36,9 @@ var tests = new (string Name, Action Run)[]
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed),
     ("Traces every message as one JSON line", TracesEveryMessageAsOneJsonLine),
     ("Validates tag access plans", ValidatesAccessPlans),
+    ("Runs two tag operations in one AccessSpec", RunsTwoOperationsInOneAccessSpec),
+    ("Leaves nothing behind when the reader refuses an AccessSpec", RefusedAccessSpecLeavesNothing),
+    ("Deletes the AccessSpec when the report never comes", MissingAccessReportDeletesTheSpec),
     ("Encodes tag operations like the Pico reader's independent vectors", EncodesTagOperationsLikeThePicoVectors),
     ("Decodes the results of every kind of operation", DecodesAccessResults),
     ("Refuses damaged access results", RefusesDamagedAccessResults),
@@ -894,6 +897,84 @@ static void RunsTidReadOperation()
     }
 }
 
+static LlrpReaderSession OpenAccessSession(SimulatedLlrpConnection connection)
+{
+    var session = new LlrpReaderSession(connection);
+    session.ConnectAsync(new ReaderEndpoint("access-reader")).GetAwaiter().GetResult();
+    session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+    session.StartInventoryAsync(new InventoryPlan(1001, [1]), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+    return session;
+}
+
+static TagAccessPlan TwoOperationPlan() => new(
+    77,
+    "300833B2DDD9014000000001",
+    [new ReadOperation(9, TagMemoryBank.Tid, 0, 4), new WriteOperation(10, TagMemoryBank.User, 0, "11112222")],
+    1,
+    1001);
+
+static void RunsTwoOperationsInOneAccessSpec()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = OpenAccessSession(connection);
+    try
+    {
+        var result = session.ExecuteAccessAsync(TwoOperationPlan(), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Equal((uint)77, result.AccessSpecId);
+        Equal("300833B2DDD9014000000001", result.Epc);
+        Equal("E28068940000502D", result.Results.Single(r => r.Kind == "read").DataHex);
+        var adds = connection.SentMessages.Where(m => m.Type == LlrpMessageType.AddAccessSpec).ToArray();
+        Equal(1, adds.Length);
+        var accessSpec = LlrpTlvParameterCodec.DecodeMany(adds[0].Payload.Span).Single();
+        var parts = LlrpTlvParameterCodec.DecodeMany(accessSpec.Value.Span[12..]);
+        var command = LlrpTlvParameterCodec.DecodeMany(parts[1].Value.Span);
+        Equal(1, command.Count(p => p.Type == (ushort)LlrpParameterType.C1G2Read));
+        Equal(1, command.Count(p => p.Type == (ushort)LlrpParameterType.C1G2Write));
+        Equal(1, connection.SentMessages.Count(m => m.Type == LlrpMessageType.DeleteAccessSpec));
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void RefusedAccessSpecLeavesNothing()
+{
+    var connection = new SimulatedLlrpConnection { AddAccessSpecFails = true };
+    var session = OpenAccessSession(connection);
+    try
+    {
+        Throws<LlrpProtocolException>(() =>
+            session.ExecuteAccessAsync(TwoOperationPlan(), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult());
+        Equal(0, connection.SentMessages.Count(m => m.Type == LlrpMessageType.EnableAccessSpec));
+        Equal(0, connection.SentMessages.Count(m => m.Type == LlrpMessageType.DeleteAccessSpec));
+        // The same AccessSpecID can be used again: nothing stayed pending.
+        connection.AddAccessSpecFails = false;
+        var result = session.ExecuteAccessAsync(TwoOperationPlan(), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Equal("300833B2DDD9014000000001", result.Epc);
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static void MissingAccessReportDeletesTheSpec()
+{
+    var connection = new SimulatedLlrpConnection { SilentAccessReport = true };
+    var session = OpenAccessSession(connection);
+    try
+    {
+        Throws<TimeoutException>(() =>
+            session.ExecuteAccessAsync(TwoOperationPlan(), TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(200)).GetAwaiter().GetResult());
+        Equal(1, connection.SentMessages.Count(m => m.Type == LlrpMessageType.DeleteAccessSpec));
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
 static void TracesEveryMessageAsOneJsonLine()
 {
     var inner = new SimulatedLlrpConnection();
@@ -1289,6 +1370,8 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
 
     public bool IsConnected { get; private set; }
     public List<LlrpMessage> SentMessages { get; } = [];
+    public bool AddAccessSpecFails { get; set; }
+    public bool SilentAccessReport { get; set; }
 
     public ValueTask ConnectAsync(string host, int port = 5084, CancellationToken cancellationToken = default)
     {
@@ -1342,6 +1425,11 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
             LlrpMessageType.StopRoSpec => BuildSuccessResponse(message, LlrpMessageType.StopRoSpecResponse),
             LlrpMessageType.DisableRoSpec => BuildSuccessResponse(message, LlrpMessageType.DisableRoSpecResponse),
             LlrpMessageType.DeleteRoSpec => BuildSuccessResponse(message, LlrpMessageType.DeleteRoSpecResponse),
+            LlrpMessageType.AddAccessSpec when AddAccessSpecFails => new LlrpMessage(
+                message.Version,
+                LlrpMessageType.AddAccessSpecResponse,
+                message.MessageId,
+                BuildStatus(LlrpStatusCode.DeviceError)),
             LlrpMessageType.AddAccessSpec => BuildSuccessResponse(message, LlrpMessageType.AddAccessSpecResponse),
             LlrpMessageType.EnableAccessSpec => BuildSuccessResponse(message, LlrpMessageType.EnableAccessSpecResponse),
             LlrpMessageType.DeleteAccessSpec => BuildSuccessResponse(message, LlrpMessageType.DeleteAccessSpecResponse),
@@ -1361,7 +1449,7 @@ sealed class SimulatedLlrpConnection : ILlrpConnection
                 9000,
                 BuildTagReport()));
         }
-        if (message.Type is LlrpMessageType.EnableAccessSpec)
+        if (message.Type is LlrpMessageType.EnableAccessSpec && !SilentAccessReport)
         {
             _responses.Writer.TryWrite(new LlrpMessage(
                 message.Version,

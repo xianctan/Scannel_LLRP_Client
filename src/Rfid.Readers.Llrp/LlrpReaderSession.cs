@@ -10,7 +10,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
 {
     private readonly ILlrpConnection _connection;
     private readonly ConcurrentDictionary<uint, PendingRequest> _pending = new();
-    private readonly ConcurrentDictionary<uint, TaskCompletionSource<TidReadResult>> _pendingTidReads = new();
+    private readonly ConcurrentDictionary<uint, TaskCompletionSource<TagAccessResult>> _pendingAccess = new();
     private readonly Channel<LlrpMessage> _notifications = Channel.CreateBounded<LlrpMessage>(
         new BoundedChannelOptions(1_024)
         {
@@ -326,54 +326,82 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        var accessPlan = LlrpAccessMessageBuilder.ToAccessPlan(plan);
+        var access = await ExecuteAccessAsync(accessPlan, timeout, timeout, cancellationToken).ConfigureAwait(false);
+        var read = access.Results.FirstOrDefault(result => result.Kind == "read" && result.OpSpecId == plan.OpSpecId)
+            ?? throw new LlrpProtocolException("The reader's access report has no result for the TID read.");
+        return new TidReadResult(access.AccessSpecId, read.OpSpecId, access.Epc, (TidReadStatus)read.Code, read.DataHex);
+    }
+
+    /// <summary>
+    /// How long to wait for the results of a plan: the reader waits up to about 3 s for the module per operation (a tag that
+    /// does not answer takes longer), so reads get 5 s, everything else 8 s, added up for the operations and at most 30 s.
+    /// </summary>
+    public static TimeSpan DefaultAccessResultTimeout(TagAccessPlan plan) =>
+        TimeSpan.FromSeconds(Math.Min(30, plan.Operations.Sum(operation => operation is ReadOperation ? 5 : 8)));
+
+    /// <summary>
+    /// Runs the operations of the plan on the tag whose EPC it names, in one AccessSpec that the reader deletes after one
+    /// execution, and returns the results in the order of the operations. <paramref name="commandTimeout"/> bounds each
+    /// request to the reader; <paramref name="resultTimeout"/> the wait for the report (default: <see cref="DefaultAccessResultTimeout"/>).
+    /// </summary>
+    public async Task<TagAccessResult> ExecuteAccessAsync(
+        TagAccessPlan plan,
+        TimeSpan commandTimeout,
+        TimeSpan? resultTimeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        plan.Validate();
         if (Capabilities is null)
         {
-            throw new InvalidOperationException("Initialize the reader before reading TID memory.");
+            throw new InvalidOperationException("Initialize the reader before accessing tag memory.");
         }
         if (plan.AntennaId > Capabilities.MaximumAntennas)
         {
-            throw new ArgumentOutOfRangeException(nameof(plan), "The TID read contains an unsupported antenna ID.");
+            throw new ArgumentOutOfRangeException(nameof(plan), "The tag access contains an unsupported antenna ID.");
         }
         lock (_activeRoSpecs)
         {
             if (_activeRoSpecs.Count == 0 || (plan.RoSpecId != 0 && !_activeRoSpecs.Contains(plan.RoSpecId)))
             {
-                throw new InvalidOperationException("A matching inventory ROSpec must be active before reading TID memory.");
+                throw new InvalidOperationException("A matching inventory ROSpec must be active before accessing tag memory.");
             }
         }
 
+        var addMessage = LlrpAccessMessageBuilder.BuildAddAccessSpec(plan);
         await _accessGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        var completion = new TaskCompletionSource<TidReadResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = new TaskCompletionSource<TagAccessResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var added = false;
         try
         {
-            if (!_pendingTidReads.TryAdd(plan.AccessSpecId, completion))
+            if (!_pendingAccess.TryAdd(plan.AccessSpecId, completion))
             {
-                throw new InvalidOperationException($"AccessSpec {plan.AccessSpecId} already has a pending TID read.");
+                throw new InvalidOperationException($"AccessSpec {plan.AccessSpecId} already has a pending access.");
             }
 
             await ExecuteCommandAsync(
                 LlrpMessageType.AddAccessSpec,
                 LlrpMessageType.AddAccessSpecResponse,
-                LlrpAccessMessageBuilder.BuildAddAccessSpec(plan),
-                timeout,
+                addMessage,
+                commandTimeout,
                 cancellationToken).ConfigureAwait(false);
             added = true;
             await ExecuteCommandAsync(
                 LlrpMessageType.EnableAccessSpec,
                 LlrpMessageType.EnableAccessSpecResponse,
                 LlrpAccessMessageBuilder.BuildAccessSpecId(plan.AccessSpecId),
-                timeout,
+                commandTimeout,
                 cancellationToken).ConfigureAwait(false);
 
-            return await completion.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            return await completion.Task.WaitAsync(resultTimeout ?? DefaultAccessResultTimeout(plan), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _pendingTidReads.TryRemove(plan.AccessSpecId, out _);
+            _pendingAccess.TryRemove(plan.AccessSpecId, out _);
             if (added)
             {
-                await TryDeleteAccessSpecAsync(plan.AccessSpecId, timeout).ConfigureAwait(false);
+                await TryDeleteAccessSpecAsync(plan.AccessSpecId, commandTimeout).ConfigureAwait(false);
             }
             _accessGate.Release();
         }
@@ -471,7 +499,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
         {
             pending.Completion.TrySetCanceled();
         }
-        foreach (var pending in _pendingTidReads.Values)
+        foreach (var pending in _pendingAccess.Values)
         {
             pending.TrySetCanceled();
         }
@@ -498,12 +526,19 @@ public sealed class LlrpReaderSession : IAsyncDisposable
 
                 if (message.Type is LlrpMessageType.RoAccessReport)
                 {
-                    foreach (var result in LlrpTidReadResultDecoder.Decode(message))
+                    try
                     {
-                        if (_pendingTidReads.TryGetValue(result.AccessSpecId, out var completion))
+                        foreach (var result in LlrpAccessResultDecoder.Decode(message))
                         {
-                            completion.TrySetResult(result);
+                            if (_pendingAccess.TryGetValue(result.AccessSpecId, out var completion))
+                            {
+                                completion.TrySetResult(result);
+                            }
                         }
+                    }
+                    catch (LlrpProtocolException)
+                    {
+                        // A damaged access result must not end the session: the waiting access times out instead.
                     }
                     foreach (var observation in LlrpTagReportDecoder.Decode(message, DateTimeOffset.UtcNow))
                     {
