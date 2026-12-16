@@ -35,6 +35,7 @@ var tests = new (string Name, Action Run)[]
     ("Runs a read-only TID access operation", RunsTidReadOperation),
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed),
     ("Traces every message as one JSON line", TracesEveryMessageAsOneJsonLine),
+    ("Validates tag access plans", ValidatesAccessPlans),
     ("Asks the reader for the AccessSpecID in tag reports", AsksForAccessSpecId),
     ("Does not trace the passwords of an AccessSpec", TraceHidesAccessPasswords),
     ("Encodes a periodic ROSpec start", EncodesPeriodicStart),
@@ -908,6 +909,48 @@ static void TracesEveryMessageAsOneJsonLine()
     var received = Convert.ToHexString(LlrpMessageCodec.Encode(response)).ToLowerInvariant();
     Equal("{\"t\":\"2026-12-14T16:30:00.123Z\",\"dir\":\"tx\",\"hex\":\"" + sent + "\"}", lines[0]);
     Equal("{\"t\":\"2026-12-14T16:30:00.123Z\",\"dir\":\"rx\",\"hex\":\"" + received + "\"}", lines[1]);
+}
+
+static void ValidatesAccessPlans()
+{
+    const string epc = "A1A1A1A1A1A1A1A1A1A1A1A1";
+    TagAccessPlan Plan(params TagOperation[] operations) => new(7, epc, operations);
+    var read = new ReadOperation(1, TagMemoryBank.Tid, 0, 6);
+    var write = new WriteOperation(2, TagMemoryBank.User, 0, "CAFEBEEF");
+    var lockUser = new LockOperation(3, [new LockSetting(LockField.User, LockPrivilege.Unlock)]);
+    var kill = new KillOperation(4, 0x11111111);
+
+    Plan(read).Validate();
+    Plan(read, write, lockUser, kill).Validate();
+    Plan(new ReadOperation(1, TagMemoryBank.Epc, 2, 31)).Validate();
+    Plan(new WriteOperation(1, TagMemoryBank.User, 0, new string('A', 128))).Validate();
+    Plan(new LockOperation(1, Enum.GetValues<LockField>().Select(field => new LockSetting(field, LockPrivilege.ReadWrite)).ToArray())).Validate();
+    new TagAccessPlan(7, "A1 A1:A1-A1", [read]).Validate();
+
+    Throws<ArgumentOutOfRangeException>(() => (Plan(read) with { AccessSpecId = 0 }).Validate());
+    Throws<ArgumentException>(() => (Plan(read) with { Epc = "ABC" }).Validate());
+    Throws<ArgumentException>(() => Plan().Validate());
+    Throws<ArgumentException>(() => Plan(read, write, lockUser, kill, new ReadOperation(5, TagMemoryBank.Epc, 0, 1)).Validate());
+    Throws<ArgumentException>(() => Plan(read, read).Validate());
+    Throws<ArgumentException>(() => Plan(read with { OpSpecId = 0 }).Validate());
+    Throws<ArgumentOutOfRangeException>(() => Plan(read with { WordCount = 0 }).Validate());
+    Throws<ArgumentOutOfRangeException>(() => Plan(read with { WordCount = 32 }).Validate());
+    Throws<ArgumentOutOfRangeException>(() => Plan(read with { Bank = (TagMemoryBank)4 }).Validate());
+    Throws<ArgumentException>(() => Plan(write with { DataHex = "CAFEBE" }).Validate());
+    Throws<ArgumentOutOfRangeException>(() => Plan(write with { DataHex = new string('A', 132) }).Validate());
+    Throws<ArgumentException>(() => Plan(write with { DataHex = "XYZZ" }).Validate());
+    Throws<ArgumentException>(() => Plan(lockUser with { Locks = [] }).Validate());
+    Throws<ArgumentException>(() => Plan(lockUser with { Locks = [new LockSetting(LockField.User, LockPrivilege.Unlock), new LockSetting(LockField.User, LockPrivilege.PermaLock)] }).Validate());
+    Throws<ArgumentException>(() => Plan(lockUser with { Locks = [new LockSetting(LockField.User, (LockPrivilege)4)] }).Validate());
+    Throws<ArgumentException>(() => Plan(kill with { KillPassword = 0 }).Validate());
+
+    True(!Plan(read).ChangesTag && Plan(read, write).ChangesTag && Plan(kill).Kills && !Plan(write).Kills, "ChangesTag or Kills is wrong.");
+    Equal("memory locked", TagAccessCodes.Name("write", 2));
+    Equal("no response from the tag", TagAccessCodes.Name("read", 2));
+    Equal("no response from the tag", TagAccessCodes.Name("write", 5));
+    Equal("no response from the tag", TagAccessCodes.Name("lock", 3));
+    Equal("no response from the tag", TagAccessCodes.Name("kill", 4));
+    True(TagAccessCodes.Name("read", 7) is null && TagAccessCodes.Name("lock", 5) is null, "An undefined code has a name.");
 }
 
 static void AsksForAccessSpecId()
