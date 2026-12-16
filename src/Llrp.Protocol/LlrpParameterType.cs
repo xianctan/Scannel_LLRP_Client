@@ -17,6 +17,7 @@ public enum LlrpParameterType : ushort
     RoBoundarySpec = 178,
     RoSpecStartTrigger = 179,
     PeriodicTriggerValue = 180,
+    GpiTriggerValue = 181,
     RoSpecStopTrigger = 182,
     AiSpec = 183,
     AiSpecStopTrigger = 184,

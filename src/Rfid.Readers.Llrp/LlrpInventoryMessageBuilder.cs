@@ -21,7 +21,13 @@ public static class LlrpInventoryMessageBuilder
             stopTriggerValue[0] = 1;
             BinaryPrimitives.WriteUInt32BigEndian(stopTriggerValue.AsSpan(1), duration);
         }
-        var stopTrigger = EncodeTlv((ushort)LlrpParameterType.RoSpecStopTrigger, stopTriggerValue);
+        var stopTriggerBytes = stopTriggerValue;
+        if (plan.GpiStop is { } gpiStop)
+        {
+            stopTriggerValue[0] = 2;
+            stopTriggerBytes = Concat(stopTriggerValue, BuildGpiTriggerValue(gpiStop));
+        }
+        var stopTrigger = EncodeTlv((ushort)LlrpParameterType.RoSpecStopTrigger, stopTriggerBytes);
         var boundary = EncodeTlv(
             (ushort)LlrpParameterType.RoBoundarySpec,
             Concat(startTrigger, stopTrigger));
@@ -69,8 +75,26 @@ public static class LlrpInventoryMessageBuilder
             Concat(roSpecFixed, boundary, aiSpec, report));
     }
 
+    /// <summary>GPITriggerValue (181): the port, one byte whose top bit is the level, and the timeout in milliseconds.</summary>
+    private static byte[] BuildGpiTriggerValue(GpiTrigger trigger)
+    {
+        var value = new byte[7];
+        BinaryPrimitives.WriteUInt16BigEndian(value, trigger.Port);
+        value[2] = trigger.High ? (byte)0x80 : (byte)0;
+        BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(3), trigger.TimeoutMilliseconds);
+        return EncodeTlv((ushort)LlrpParameterType.GpiTriggerValue, value);
+    }
+
     private static byte[] BuildStartTrigger(InventoryPlan plan)
     {
+        if (plan.GpiStart is { } gpiStart)
+        {
+            // The timeout of a start trigger means nothing: send zero.
+            return EncodeTlv(
+                (ushort)LlrpParameterType.RoSpecStartTrigger,
+                Concat(new byte[] { 3 }, BuildGpiTriggerValue(gpiStart with { TimeoutMilliseconds = 0 })));
+        }
+
         if (plan.PeriodicStart is not { } periodic)
         {
             return EncodeTlv((ushort)LlrpParameterType.RoSpecStartTrigger, new byte[] { 0 });
@@ -98,6 +122,11 @@ public static class LlrpInventoryMessageBuilder
         {
             BinaryPrimitives.WriteUInt32BigEndian(fixedPart.AsSpan(1), stop.DurationMilliseconds);
             return EncodeTlv((ushort)LlrpParameterType.AiSpecStopTrigger, fixedPart);
+        }
+
+        if (stop.Kind == AiSpecStopKind.Gpi)
+        {
+            return EncodeTlv((ushort)LlrpParameterType.AiSpecStopTrigger, Concat(fixedPart, BuildGpiTriggerValue(stop.Gpi!)));
         }
 
         var observation = stop.TagObservation!;
@@ -142,6 +171,24 @@ public static class LlrpInventoryMessageBuilder
             throw new ArgumentOutOfRangeException(nameof(plan), "A timed inventory duration must be greater than zero.");
         }
 
+        if (plan.PeriodicStart is not null && plan.GpiStart is not null)
+        {
+            throw new ArgumentException("An inventory starts either periodically or on an input, not both.", nameof(plan));
+        }
+
+        if (plan.DurationMilliseconds is not null && plan.GpiStop is not null)
+        {
+            throw new ArgumentException("An inventory ends either after a duration or on an input, not both.", nameof(plan));
+        }
+
+        foreach (var port in plan.GpiPorts)
+        {
+            if (port == 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(plan), "Input numbers start at 1.");
+            }
+        }
+
         if (plan.PeriodicStart is { PeriodMilliseconds: 0 })
         {
             throw new ArgumentOutOfRangeException(nameof(plan), "A periodic start needs a period greater than zero.");
@@ -184,6 +231,13 @@ public static class LlrpInventoryMessageBuilder
                 if (!enough)
                 {
                     throw new ArgumentOutOfRangeException(nameof(stop), "The tag-observation stop does not say how many tags, how long a quiet time, or how many attempts.");
+                }
+
+                break;
+            case AiSpecStopKind.Gpi:
+                if (stop.Gpi is null || stop.DurationMilliseconds != 0 || stop.TagObservation is not null)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(stop), "An AISpec input stop needs an input and nothing else.");
                 }
 
                 break;

@@ -73,7 +73,7 @@ start_sim() { # reader id, extra simulator arguments...
     [[ -n "$sim_port" ]] || { echo "The simulator did not start."; exit 1; }
     split_status "$(post "$id" /connect "{\"host\":\"127.0.0.1\",\"port\":$sim_port}")"
     [[ "$STATUS" == 200 ]] || { echo "connect: $STATUS $BODY"; exit 1; }
-    split_status "$(post "$id" /inventory/start '{"roSpecId":1001,"antennaIds":[1]}')"
+    split_status "$(post "$id" /inventory/start "$INV_BODY")"
     [[ "$STATUS" == 200 ]] || { echo "inventory/start: $STATUS $BODY"; exit 1; }
 }
 
@@ -81,6 +81,7 @@ access() { # reader id, accessSpecId, operations json, extra request members
     post "$1" /access "{\"accessSpecId\":$2,\"epc\":\"$EPC\",\"antennaId\":1,\"roSpecId\":1001,$4\"operations\":$3}"
 }
 
+INV_BODY='{"roSpecId":1001,"antennaIds":[1]}'
 READ='{"kind":"read","opSpecId":1,"bank":"tid","wordPointer":0,"wordCount":2}'
 WRITE='{"kind":"write","opSpecId":2,"bank":"user","wordPointer":0,"dataHex":"CAFEBEEF","accessPassword":"00000000"}'
 LOCK='{"kind":"lock","opSpecId":3,"locks":[{"field":"user","privilege":"unlock"}],"accessPassword":"00000000"}'
@@ -146,6 +147,43 @@ check "output 2 is on after a confirmed write" '[o["on"] for o in j["outputs"]]=
 split_status "$(post rd4 /gpo/5 '{"on":true,"confirm":true}')"
 [[ "$STATUS" == 400 ]] && { PASSED=$((PASSED+1)); echo "ok   an output the reader does not have is a 400"; } || { FAILED=$((FAILED+1)); echo "FAIL output 5: $STATUS $BODY"; }
 
+sample_tags() { # seconds -> number of tag lines the stream gave in that time
+    curl -sN --max-time "$1" "$BASE/api/readers/$2/tags" 2>/dev/null | grep -c '"epc"'
+}
+
+echo "-- an inventory that starts on an input"
+INV_BODY='{"roSpecId":1001,"antennaIds":[1],"gpiStart":{"port":2,"high":true}}'
+start_sim rd5 --gpio
+N="$(sample_tags 1.2 rd5)"
+[[ "$N" -eq 0 ]] && { PASSED=$((PASSED+1)); echo "ok   no tags before the input goes high"; } || { FAILED=$((FAILED+1)); echo "FAIL $N tags before the edge"; }
+echo "gpi 2 1" >&7
+sleep 0.4
+N="$(sample_tags 1.2 rd5)"
+[[ "$N" -gt 0 ]] && { PASSED=$((PASSED+1)); echo "ok   tags arrive after 'gpi 2 1'"; } || { FAILED=$((FAILED+1)); echo "FAIL no tags after the edge"; }
+echo "gpi 2 0" >&7; sleep 0.2; echo "gpi 2 1" >&7; sleep 0.3
+N="$(sample_tags 1.2 rd5)"
+[[ "$N" -gt 0 ]] && { PASSED=$((PASSED+1)); echo "ok   the inventory keeps running when the input toggles (no stop trigger)"; } || { FAILED=$((FAILED+1)); echo "FAIL the inventory stopped"; }
+
+echo "-- press and hold: start on the rising edge, stop on the falling edge"
+INV_BODY='{"roSpecId":1001,"antennaIds":[1],"gpiStart":{"port":3,"high":true},"gpiStop":{"port":3,"high":false}}'
+start_sim rd6 --gpio
+echo "gpi 3 1" >&7
+sleep 0.5
+N="$(sample_tags 1.2 rd6)"
+[[ "$N" -gt 0 ]] && { PASSED=$((PASSED+1)); echo "ok   reads while the input is held high"; } || { FAILED=$((FAILED+1)); echo "FAIL no tags while held"; }
+echo "gpi 3 0" >&7
+sleep 0.6
+sample_tags 0.8 rd6 >/dev/null   # drain what was buffered
+N="$(sample_tags 1.2 rd6)"
+[[ "$N" -eq 0 ]] && { PASSED=$((PASSED+1)); echo "ok   no tags after the input is released"; } || { FAILED=$((FAILED+1)); echo "FAIL $N tags after release"; }
+echo "gpi 3 1" >&7
+sleep 0.5
+N="$(sample_tags 1.2 rd6)"
+[[ "$N" -gt 0 ]] && { PASSED=$((PASSED+1)); echo "ok   and it starts again on the next press"; } || { FAILED=$((FAILED+1)); echo "FAIL did not restart"; }
+INV_BODY='{"roSpecId":1001,"antennaIds":[1]}'
+start_sim rd7 --gpio
+split_status "$(post rd7 /inventory/start '{"roSpecId":1002,"antennaIds":[1],"gpiStart":{"port":9,"high":true}}')"
+[[ "$STATUS" == 400 && "$BODY" == *"no input 9"* ]] && { PASSED=$((PASSED+1)); echo "ok   an input the reader does not have is a 400"; } || { FAILED=$((FAILED+1)); echo "FAIL input 9: $STATUS $BODY"; }
 echo
 if [[ "$FAILED" -eq 0 ]]; then
     echo "all checks passed ($PASSED)"

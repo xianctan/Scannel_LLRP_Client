@@ -147,7 +147,9 @@ app.MapPost("/api/readers/{readerId}/inventory/start", async (
             request.DurationMilliseconds,
             request.PeriodicStart,
             request.AiStop,
-            request.ReportTrigger ?? RoReportTrigger.UponNTagsOrEndOfAiSpec);
+            request.ReportTrigger ?? RoReportTrigger.UponNTagsOrEndOfAiSpec,
+            request.GpiStart,
+            request.GpiStop);
         await session.StartInventoryAsync(plan, TimeSpan.FromSeconds(5), cancellationToken);
         return Results.Ok(registry.Get(readerId));
     }
@@ -545,7 +547,9 @@ public sealed record StartInventoryRequest(
     uint? DurationMilliseconds = null,
     PeriodicStart? PeriodicStart = null,
     AiSpecStop? AiStop = null,
-    RoReportTrigger? ReportTrigger = null);
+    RoReportTrigger? ReportTrigger = null,
+    GpiTrigger? GpiStart = null,
+    GpiTrigger? GpiStop = null);
 public sealed record ReadTidRequest(
     uint AccessSpecId,
     string Epc,

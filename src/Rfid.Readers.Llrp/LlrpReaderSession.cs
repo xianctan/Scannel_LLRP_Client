@@ -198,6 +198,14 @@ public sealed class LlrpReaderSession : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(plan), "The inventory plan contains an unsupported antenna ID.");
         }
 
+        foreach (var port in plan.GpiPorts)
+        {
+            if (port > (Capabilities.GpiCount ?? 0))
+            {
+                throw new ArgumentOutOfRangeException(nameof(plan), $"This reader has no input {port}.");
+            }
+        }
+
         if (plan.AntennaPowerSettings?.Any(setting => setting.AntennaId > Capabilities.MaximumAntennas) == true)
         {
             throw new ArgumentOutOfRangeException(nameof(plan), "A power setting contains an unsupported antenna ID.");
@@ -229,7 +237,7 @@ public sealed class LlrpReaderSession : IAsyncDisposable
                 plan.RoSpecId,
                 timeout,
                 cancellationToken).ConfigureAwait(false);
-            if (plan.PeriodicStart is null)
+            if (!plan.StartsByItself)
             {
                 await ExecuteRoSpecIdCommandAsync(
                     LlrpMessageType.StartRoSpec,

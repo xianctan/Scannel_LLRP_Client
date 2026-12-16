@@ -16,6 +16,8 @@ An early implementation of a vendor-neutral UHF RFID reader service. The core ta
 - Per-antenna transmit power, Gen2 RF mode, session, population, and reader-side EPC-prefix filtering
 - Continuous or duration-triggered inventory with automatic ROSpec cleanup
 - Read-only, exact-EPC TID access with bounded AccessSpec cleanup
+- GPI-triggered inventory: start on an input edge (the ROSpec is enabled and waits), stop on an edge or after a fail-safe
+  timeout, AISpec stop on an input; checked against the Pico reader's simulator (`gpiStart`, `gpiStop` in `inventory/start`)
 - Inputs and outputs: `GET /gpio`, `POST /gpo/{port}` (refused without `confirm`), `POST /events` to switch the GPI, ROSpec and AISpec
   events on; `/notifications` then carries them decoded
 - Tag access on an exact EPC: Read, Write, Lock and Kill (up to four operations in one AccessSpec), refused by the

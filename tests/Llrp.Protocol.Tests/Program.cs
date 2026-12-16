@@ -37,6 +37,9 @@ var tests = new (string Name, Action Run)[]
     ("Stops active inventory when disposed", StopsActiveInventoryWhenDisposed),
     ("Traces every message as one JSON line", TracesEveryMessageAsOneJsonLine),
     ("Validates tag access plans", ValidatesAccessPlans),
+    ("Encodes GPI start and stop triggers", EncodesGpiTriggers),
+    ("Refuses a GPI trigger the plan or the reader cannot have", RefusesBadGpiTriggers),
+    ("Waits for the input instead of starting a GPI-triggered ROSpec", GpiStartedRoSpecWaitsForTheEdge),
     ("Decodes the inputs and outputs", DecodesGpioState),
     ("Encodes an output write and the event spec", EncodesGpoAndEventSpec),
     ("Decodes GPI, ROSpec and AISpec events", DecodesReaderEvents),
@@ -989,6 +992,90 @@ static LlrpMessage ConfigResponse(params string[] parameterHex) => new(
     LlrpMessageType.GetReaderConfigResponse,
     1,
     Convert.FromHexString(Tlv(LlrpParameterType.LlrpStatus, "00000000") + string.Concat(parameterHex)));
+
+static void EncodesGpiTriggers()
+{
+    var start = DecodeRoSpec(new InventoryPlan(1001, [1], GpiStart: new GpiTrigger(2, High: true, TimeoutMilliseconds: 9999)));
+    var startTrigger = start.Boundary.Single(p => p.Type == (ushort)LlrpParameterType.RoSpecStartTrigger);
+    // Type 3, then GPITriggerValue (181): port 2, high, and a zero timeout (a start trigger's timeout is ignored).
+    Equal("03" + Tlv(LlrpParameterType.GpiTriggerValue, "0002" + "80" + "00000000"), Convert.ToHexString(startTrigger.Value.Span));
+
+    var stop = DecodeRoSpec(new InventoryPlan(1001, [1], GpiStart: new GpiTrigger(2, true), GpiStop: new GpiTrigger(2, High: false, TimeoutMilliseconds: 5000)));
+    var stopTrigger = stop.Boundary.Single(p => p.Type == (ushort)LlrpParameterType.RoSpecStopTrigger);
+    // Type 2, a zero duration, then GPITriggerValue: port 2, low, 5000 ms (0x1388).
+    Equal("02" + "00000000" + Tlv(LlrpParameterType.GpiTriggerValue, "0002" + "00" + "00001388"), Convert.ToHexString(stopTrigger.Value.Span));
+
+    var ai = DecodeRoSpec(new InventoryPlan(1001, [1], AiStop: new AiSpecStop(AiSpecStopKind.Gpi, Gpi: new GpiTrigger(4, true, 250))));
+    var aiStop = ai.AiChildren.Single(p => p.Type == (ushort)LlrpParameterType.AiSpecStopTrigger);
+    Equal("02" + "00000000" + Tlv(LlrpParameterType.GpiTriggerValue, "0004" + "80" + "000000FA"), Convert.ToHexString(aiStop.Value.Span));
+
+    // Without a GPI trigger nothing changed: immediate stop trigger "null" (type 0) and a null start (type 0).
+    var plain = DecodeRoSpec(new InventoryPlan(1001, [1]));
+    Equal("0000000000", Convert.ToHexString(plain.Boundary.Single(p => p.Type == (ushort)LlrpParameterType.RoSpecStopTrigger).Value.Span));
+}
+
+static void RefusesBadGpiTriggers()
+{
+    Throws<ArgumentException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(1001, [1], PeriodicStart: new PeriodicStart(0, 1000), GpiStart: new GpiTrigger(1))));
+    Throws<ArgumentException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(1001, [1], DurationMilliseconds: 1000, GpiStop: new GpiTrigger(1))));
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(1001, [1], GpiStart: new GpiTrigger(0))));
+    Throws<ArgumentOutOfRangeException>(() => LlrpInventoryMessageBuilder.BuildAddRoSpec(
+        new InventoryPlan(1001, [1], AiStop: new AiSpecStop(AiSpecStopKind.Gpi))));
+
+    // The stub reader has two inputs: input 3 does not exist, and nothing is sent.
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("gpi-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        var refused = Throws3<ArgumentOutOfRangeException>(() =>
+            session.StartInventoryAsync(new InventoryPlan(1001, [1], GpiStart: new GpiTrigger(3)), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult());
+        True(refused.Message.Contains("no input 3"), "The message does not name the input.");
+        Equal(0, connection.SentMessages.Count(m => m.Type == LlrpMessageType.AddRoSpec));
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
+
+static TException Throws3<TException>(Action action) where TException : Exception
+{
+    try
+    {
+        action();
+    }
+    catch (TException exception)
+    {
+        return exception;
+    }
+    throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
+}
+
+static void GpiStartedRoSpecWaitsForTheEdge()
+{
+    var connection = new SimulatedLlrpConnection();
+    var session = new LlrpReaderSession(connection);
+    try
+    {
+        session.ConnectAsync(new ReaderEndpoint("gpi-reader")).GetAwaiter().GetResult();
+        session.InitializeAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        session.StartInventoryAsync(new InventoryPlan(1001, [1], GpiStart: new GpiTrigger(2)), TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        var sent = connection.SentMessages.Select(m => m.Type).ToArray();
+        True(sent.Contains(LlrpMessageType.AddRoSpec) && sent.Contains(LlrpMessageType.EnableRoSpec), "The ROSpec was not added and enabled.");
+        True(!sent.Contains(LlrpMessageType.StartRoSpec), "START_ROSPEC was sent for a ROSpec that waits for an input.");
+        session.StopInventoryAsync(1001, TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        True(connection.SentMessages.Select(m => m.Type).Contains(LlrpMessageType.DeleteRoSpec), "The ROSpec was not removed.");
+    }
+    finally
+    {
+        session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
 
 static void DecodesGpioState()
 {
