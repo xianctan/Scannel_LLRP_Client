@@ -19,8 +19,15 @@ public static class MdnsMessage
 
     public static string NormalizeName(string name) => name.Trim().TrimEnd('.').ToLowerInvariant();
 
-    /// <summary>One packet that asks for both the IPv4 and the IPv6 address of a name.</summary>
-    public static byte[] BuildQuery(string name)
+    /// <summary>
+    /// The questions to send, one packet each: the IPv4 address, then the IPv6 address. They must be
+    /// separate packets: the multicast DNS responder in the Pico firmware (lwIP) ignores a packet
+    /// that carries two questions.
+    /// </summary>
+    public static byte[][] BuildQueries(string name) => [BuildQuery(name, TypeA), BuildQuery(name, TypeAaaa)];
+
+    /// <summary>One packet with one question for one record type.</summary>
+    public static byte[] BuildQuery(string name, int type)
     {
         var normalized = NormalizeName(name);
         var labels = normalized.Split('.', StringSplitOptions.RemoveEmptyEntries);
@@ -48,19 +55,15 @@ public static class MdnsMessage
             throw new ArgumentException("The name is too long.", nameof(name));
         }
 
-        var packet = new List<byte>(HeaderLength + (nameBytes.Count + 4) * 2);
+        var packet = new List<byte>(HeaderLength + nameBytes.Count + 4);
         var header = new byte[HeaderLength];
-        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(4), 2); // two questions
+        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(4), 1); // one question
         packet.AddRange(header);
-        foreach (var type in new[] { TypeA, TypeAaaa })
-        {
-            packet.AddRange(nameBytes);
-            var tail = new byte[4];
-            BinaryPrimitives.WriteUInt16BigEndian(tail.AsSpan(0), (ushort)type);
-            BinaryPrimitives.WriteUInt16BigEndian(tail.AsSpan(2), ClassInternetUnicastResponse);
-            packet.AddRange(tail);
-        }
-
+        packet.AddRange(nameBytes);
+        var tail = new byte[4];
+        BinaryPrimitives.WriteUInt16BigEndian(tail.AsSpan(0), (ushort)type);
+        BinaryPrimitives.WriteUInt16BigEndian(tail.AsSpan(2), ClassInternetUnicastResponse);
+        packet.AddRange(tail);
         return [.. packet];
     }
 

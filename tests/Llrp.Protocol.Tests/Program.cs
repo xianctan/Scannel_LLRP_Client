@@ -225,16 +225,23 @@ static byte[] MdnsAnswer(string name, params (int Type, byte[] Data)[] records)
 
 static void BuildsMdnsQuery()
 {
-    var query = MdnsMessage.BuildQuery("Board0.LOCAL.");
-    Equal((ushort)2, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(4)));
+    var queries = MdnsMessage.BuildQueries("Board0.LOCAL.");
+    Equal(2, queries.Length);
+    foreach (var packet in queries)
+    {
+        // One question per packet: the lwIP responder in the reader ignores a packet with two.
+        Equal((ushort)1, BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(4)));
+    }
+
+    var query = queries[0];
     Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(2)));
     var name = new byte[] { 6, (byte)'b', (byte)'o', (byte)'a', (byte)'r', (byte)'d', (byte)'0', 5, (byte)'l', (byte)'o', (byte)'c', (byte)'a', (byte)'l', 0 };
     True(query.AsSpan(12, name.Length).SequenceEqual(name), "The name was not written as lower-case labels.");
     Equal((ushort)1, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(12 + name.Length)));
     Equal((ushort)0x8001, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(14 + name.Length)));
-    Equal((ushort)28, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(16 + name.Length + name.Length)));
-    Throws<ArgumentException>(() => MdnsMessage.BuildQuery("."));
-    Throws<ArgumentException>(() => MdnsMessage.BuildQuery(new string('a', 64) + ".local"));
+    Equal((ushort)28, BinaryPrimitives.ReadUInt16BigEndian(queries[1].AsSpan(12 + name.Length)));
+    Throws<ArgumentException>(() => MdnsMessage.BuildQueries("."));
+    Throws<ArgumentException>(() => MdnsMessage.BuildQueries(new string('a', 64) + ".local"));
 }
 
 static void ParsesMdnsAnswer()
@@ -275,7 +282,12 @@ static void ResolvesLocalNameOverMdns()
     {
         var buffer = new byte[2000];
         EndPoint from = new IPEndPoint(IPAddress.Any, 0);
-        var received = await responder.ReceiveFromAsync(buffer, SocketFlags.None, from);
+        SocketReceiveFromResult received;
+        do
+        {
+            received = await responder.ReceiveFromAsync(buffer, SocketFlags.None, from);
+        }
+        while (BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(4)) != 1); // like lwIP: one question or no answer
         // A real reader repeats the question and answers it.
         var answer = MdnsAnswer("board0.local", (1, [192, 168, 31, 22]),
             (28, IPAddress.Parse("fe80::abcd").GetAddressBytes()));

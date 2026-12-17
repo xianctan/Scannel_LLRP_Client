@@ -51,7 +51,7 @@ public sealed class MdnsAddressResolver : ILlrpAddressResolver
             throw new SocketException((int)SocketError.NetworkUnreachable);
         }
 
-        var query = MdnsMessage.BuildQuery(name);
+        var query = MdnsMessage.BuildQueries(name);
         var found = new ConcurrentQueue<IPAddress>();
         var firstAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -86,7 +86,7 @@ public sealed class MdnsAddressResolver : ILlrpAddressResolver
 
     private static async Task AskAsync(
         Route route,
-        byte[] query,
+        byte[][] query,
         string name,
         ConcurrentQueue<IPAddress> found,
         TaskCompletionSource firstAnswer,
@@ -126,7 +126,7 @@ public sealed class MdnsAddressResolver : ILlrpAddressResolver
     }
 
     private static async Task SendAsync(
-        Socket socket, IPEndPoint destination, byte[] query, CancellationToken cancellationToken)
+        Socket socket, IPEndPoint destination, byte[][] query, CancellationToken cancellationToken)
     {
         var started = DateTime.UtcNow;
         try
@@ -139,8 +139,11 @@ public sealed class MdnsAddressResolver : ILlrpAddressResolver
                     await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
                 }
 
-                await socket.SendToAsync(query, SocketFlags.None, destination, cancellationToken)
-                    .ConfigureAwait(false);
+                foreach (var packet in query)
+                {
+                    await socket.SendToAsync(packet, SocketFlags.None, destination, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException)
