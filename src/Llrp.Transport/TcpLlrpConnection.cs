@@ -17,7 +17,7 @@ public sealed class TcpLlrpConnection(
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly TimeSpan _connectTimeout = connectTimeout ?? DefaultConnectTimeout;
     private readonly ILlrpAddressResolver _addressResolver =
-        addressResolver ?? SystemLlrpAddressResolver.Instance;
+        addressResolver ?? LocalNameAwareAddressResolver.Default;
     private TcpClient? _client;
     private NetworkStream? _stream;
 

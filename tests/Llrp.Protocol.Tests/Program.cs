@@ -19,6 +19,14 @@ var tests = new (string Name, Action Run)[]
     ("Uses the standard LLRP 2.0 header value", UsesCorrectVersionTwoHeaderValue),
     ("Connects TCP transport through hostname resolution", ConnectsTcpTransportThroughHostnameResolution),
     ("Refreshes DNS candidates while connecting", RefreshesDnsCandidatesWhileConnecting),
+    ("Builds a multicast DNS question for both address types", BuildsMdnsQuery),
+    ("Reads addresses from a multicast DNS answer", ParsesMdnsAnswer),
+    ("Ignores damaged multicast DNS packets", IgnoresDamagedMdnsPackets),
+    ("Resolves a .local name over multicast DNS", ResolvesLocalNameOverMdns),
+    ("Reports a .local name nobody answers for", MdnsLookupFailsWhenNobodyAnswers),
+    ("Uses multicast DNS when the system cannot resolve a .local name", FallsBackToMdnsForLocalNames),
+    ("Uses the system answer when multicast DNS is silent", UsesSystemAnswerWhileMdnsIsSilent),
+    ("Leaves ordinary names to the system", LeavesOrdinaryNamesToTheSystem),
     ("Decodes Impinj GeneralDeviceCapabilities", DecodesImpinjGeneralDeviceCapabilities),
     ("Decodes regulatory RF capabilities", DecodesRegulatoryRfCapabilities),
     ("Decodes configured ROSpecs", DecodesConfiguredRoSpecs),
@@ -180,6 +188,165 @@ static void RefreshesDnsCandidatesWhileConnecting()
     {
         connection.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
+}
+
+static byte[] MdnsAnswer(string name, params (int Type, byte[] Data)[] records)
+{
+    var packet = new List<byte>();
+    var header = new byte[12];
+    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(2), 0x8400);
+    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(4), 1);
+    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(6), (ushort)records.Length);
+    packet.AddRange(header);
+    var nameBytes = new List<byte>();
+    foreach (var label in name.Split('.'))
+    {
+        nameBytes.Add((byte)label.Length);
+        nameBytes.AddRange(Encoding.UTF8.GetBytes(label));
+    }
+
+    nameBytes.Add(0);
+    packet.AddRange(nameBytes);
+    packet.AddRange(new byte[] { 0, 1, 0, 1 }); // the question, echoed
+    foreach (var (type, data) in records)
+    {
+        packet.AddRange(new byte[] { 0xC0, 12 }); // the name, by pointer to the question
+        var fixedPart = new byte[10];
+        BinaryPrimitives.WriteUInt16BigEndian(fixedPart.AsSpan(0), (ushort)type);
+        BinaryPrimitives.WriteUInt16BigEndian(fixedPart.AsSpan(2), 0x8001);
+        BinaryPrimitives.WriteUInt32BigEndian(fixedPart.AsSpan(4), 120);
+        BinaryPrimitives.WriteUInt16BigEndian(fixedPart.AsSpan(8), (ushort)data.Length);
+        packet.AddRange(fixedPart);
+        packet.AddRange(data);
+    }
+
+    return [.. packet];
+}
+
+static void BuildsMdnsQuery()
+{
+    var query = MdnsMessage.BuildQuery("Board0.LOCAL.");
+    Equal((ushort)2, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(4)));
+    Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(2)));
+    var name = new byte[] { 6, (byte)'b', (byte)'o', (byte)'a', (byte)'r', (byte)'d', (byte)'0', 5, (byte)'l', (byte)'o', (byte)'c', (byte)'a', (byte)'l', 0 };
+    True(query.AsSpan(12, name.Length).SequenceEqual(name), "The name was not written as lower-case labels.");
+    Equal((ushort)1, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(12 + name.Length)));
+    Equal((ushort)0x8001, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(14 + name.Length)));
+    Equal((ushort)28, BinaryPrimitives.ReadUInt16BigEndian(query.AsSpan(16 + name.Length + name.Length)));
+    Throws<ArgumentException>(() => MdnsMessage.BuildQuery("."));
+    Throws<ArgumentException>(() => MdnsMessage.BuildQuery(new string('a', 64) + ".local"));
+}
+
+static void ParsesMdnsAnswer()
+{
+    var v6 = IPAddress.Parse("fe80::1234").GetAddressBytes();
+    var packet = MdnsAnswer("board0.local", (1, [192, 168, 31, 22]), (28, v6));
+    var addresses = MdnsMessage.ParseAddresses(packet, "BOARD0.local");
+    Equal(2, addresses.Count);
+    Equal(IPAddress.Parse("192.168.31.22"), addresses[0]);
+    Equal(IPAddress.Parse("fe80::1234"), addresses[1]);
+    Equal(0, MdnsMessage.ParseAddresses(packet, "other.local").Count);
+}
+
+static void IgnoresDamagedMdnsPackets()
+{
+    var packet = MdnsAnswer("board0.local", (1, [192, 168, 31, 22]));
+    Equal(0, MdnsMessage.ParseAddresses(packet.AsSpan(0, 20), "board0.local").Count);
+    Equal(0, MdnsMessage.ParseAddresses([], "board0.local").Count);
+    var question = packet.ToArray();
+    question[2] = 0; // no answer flag
+    Equal(0, MdnsMessage.ParseAddresses(question, "board0.local").Count);
+    var loop = packet.ToArray();
+    loop[12] = 0xC0; // a name that points at itself
+    loop[13] = 12;
+    Equal(0, MdnsMessage.ParseAddresses(loop, "board0.local").Count);
+    var noise = new byte[200];
+    new Random(7).NextBytes(noise);
+    noise[2] |= 0x80;
+    _ = MdnsMessage.ParseAddresses(noise, "board0.local");
+}
+
+static void ResolvesLocalNameOverMdns()
+{
+    using var responder = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+    responder.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+    var responderEndpoint = (IPEndPoint)responder.LocalEndPoint!;
+    var serving = Task.Run(async () =>
+    {
+        var buffer = new byte[2000];
+        EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+        var received = await responder.ReceiveFromAsync(buffer, SocketFlags.None, from);
+        // A real reader repeats the question and answers it.
+        var answer = MdnsAnswer("board0.local", (1, [192, 168, 31, 22]),
+            (28, IPAddress.Parse("fe80::abcd").GetAddressBytes()));
+        await responder.SendToAsync(answer, SocketFlags.None, received.RemoteEndPoint);
+    });
+    var resolver = new MdnsAddressResolver(
+        () => [new MdnsAddressResolver.Route(IPAddress.Loopback, responderEndpoint, 7)],
+        TimeSpan.FromSeconds(3));
+    var addresses = resolver.ResolveAsync("board0.local", CancellationToken.None).AsTask().GetAwaiter().GetResult();
+    serving.GetAwaiter().GetResult();
+    True(addresses.Contains(IPAddress.Parse("192.168.31.22")), "The IPv4 address was not returned.");
+    True(addresses.Contains(new IPAddress(IPAddress.Parse("fe80::abcd").GetAddressBytes(), 7)),
+        "The link-local address did not get the network card's scope.");
+    // A second lookup is answered from memory: the responder is gone.
+    var again = resolver.ResolveAsync("BOARD0.local", CancellationToken.None).AsTask().GetAwaiter().GetResult();
+    Equal(addresses.Length, again.Length);
+}
+
+static void MdnsLookupFailsWhenNobodyAnswers()
+{
+    using var silent = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+    silent.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+    var resolver = new MdnsAddressResolver(
+        () => [new MdnsAddressResolver.Route(IPAddress.Loopback, (IPEndPoint)silent.LocalEndPoint!, 0)],
+        TimeSpan.FromMilliseconds(300));
+    var exception = Throws<SocketException>(() =>
+        resolver.ResolveAsync("nobody.local", CancellationToken.None).AsTask().GetAwaiter().GetResult());
+    Equal(SocketError.HostNotFound, exception.SocketErrorCode);
+}
+
+static void FallsBackToMdnsForLocalNames()
+{
+    var system = new FakeResolver(_ => throw new SocketException((int)SocketError.HostNotFound));
+    var multicast = new FakeResolver(_ => [IPAddress.Parse("192.168.31.22")]);
+    var resolver = new LocalNameAwareAddressResolver(system, multicast);
+    var addresses = resolver.ResolveAsync("board0.local", CancellationToken.None).AsTask().GetAwaiter().GetResult();
+    Equal(IPAddress.Parse("192.168.31.22"), addresses.Single());
+
+    var bothFail = new LocalNameAwareAddressResolver(system, new FakeResolver(_ => []));
+    Throws<SocketException>(() =>
+        bothFail.ResolveAsync("board0.local", CancellationToken.None).AsTask().GetAwaiter().GetResult());
+}
+
+static void UsesSystemAnswerWhileMdnsIsSilent()
+{
+    var system = new FakeResolver(_ => [IPAddress.Parse("10.0.0.5")]);
+    var multicast = new FakeResolver(cancel =>
+    {
+        cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(10));
+        cancel.ThrowIfCancellationRequested();
+        return [];
+    });
+    var resolver = new LocalNameAwareAddressResolver(system, multicast);
+    var started = DateTime.UtcNow;
+    var addresses = resolver.ResolveAsync("reader.LOCAL", CancellationToken.None).AsTask().GetAwaiter().GetResult();
+    Equal(IPAddress.Parse("10.0.0.5"), addresses.Single());
+    True(DateTime.UtcNow - started < TimeSpan.FromSeconds(3), "The system answer waited for multicast DNS.");
+}
+
+static void LeavesOrdinaryNamesToTheSystem()
+{
+    var system = new FakeResolver(_ => [IPAddress.Parse("10.0.0.6")]);
+    var multicast = new FakeResolver(_ => throw new InvalidOperationException("multicast DNS must not be asked"));
+    var resolver = new LocalNameAwareAddressResolver(system, multicast);
+    Equal(IPAddress.Parse("10.0.0.6"),
+        resolver.ResolveAsync("reader.example.com", CancellationToken.None).AsTask().GetAwaiter().GetResult().Single());
+    Equal(IPAddress.Parse("10.0.0.6"),
+        resolver.ResolveAsync("192.168.1.2", CancellationToken.None).AsTask().GetAwaiter().GetResult().Single());
+    True(LocalNameAwareAddressResolver.IsLocalName("Impinj-14-31-29.local"), ".local was not recognised.");
+    True(!LocalNameAwareAddressResolver.IsLocalName("192.168.1.2"), "An address was taken for a name.");
+    True(!LocalNameAwareAddressResolver.IsLocalName("locale.example.com"), "A look-alike was taken for .local.");
 }
 
 static void DecodesImpinjGeneralDeviceCapabilities()
@@ -1708,15 +1875,15 @@ static void True(bool condition, string message)
     }
 }
 
-static void Throws<TException>(Action action) where TException : Exception
+static TException Throws<TException>(Action action) where TException : Exception
 {
     try
     {
         action();
     }
-    catch (TException)
+    catch (TException exception)
     {
-        return;
+        return exception;
     }
 
     throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
@@ -1999,3 +2166,9 @@ sealed class SequencedAddressResolver(params IPAddress[][] responses) : ILlrpAdd
     }
 }
 
+
+sealed class FakeResolver(Func<CancellationToken, IPAddress[]> answer) : ILlrpAddressResolver
+{
+    public ValueTask<IPAddress[]> ResolveAsync(string host, CancellationToken cancellationToken) =>
+        new(Task.Run(() => answer(cancellationToken), CancellationToken.None));
+}
